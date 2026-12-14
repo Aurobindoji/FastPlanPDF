@@ -56,8 +56,8 @@
       updDownloading: 'अपडेट डाउनलोड हो रहा है…',
       updVerifying: 'फ़ाइल की जाँच हो रही है…',
       updInstaller: 'इंस्टॉल स्क्रीन खुल गई है — वहाँ "इंस्टॉल" दबाएँ।',
-      updPermission: 'एक बार की अनुमति: खुली स्क्रीन में "इस स्रोत से अनुमति दें" चालू करें, फिर Back दबाकर लौटें।',
-      updDenied: 'अनुमति नहीं मिली, इसलिए अपडेट इंस्टॉल नहीं हुआ।',
+      updPermission: 'एक बार की अनुमति: खुली स्क्रीन में "Always allow" चुनें (पुराने Android पर "इस स्रोत से अनुमति दें" चालू करें), फिर Back दबाकर लौटें।',
+      updDenied: 'अनुमति नहीं मिली, इसलिए अपडेट इंस्टॉल नहीं हुआ। "फिर कोशिश करें" दबाकर "Always allow" चुनें।',
       updFailed: 'अपडेट नहीं हो सका: ',
       updRetry: 'फिर कोशिश करें',
       updateFound: 'नया अपडेट उपलब्ध है:',
@@ -93,8 +93,8 @@
       updDownloading: 'Downloading update…',
       updVerifying: 'Checking the file…',
       updInstaller: 'Install screen opened — tap "Install" there.',
-      updPermission: 'One-time permission: turn on "Allow from this source" on the opened screen, then press Back.',
-      updDenied: 'Permission not given, so the update was not installed.',
+      updPermission: 'One-time permission: choose "Always allow" on the opened screen (older Android: turn on "Allow from this source"), then press Back.',
+      updDenied: 'Permission not given, so the update was not installed. Tap "Try again" and choose "Always allow".',
       updFailed: 'Update failed: ',
       updRetry: 'Try again',
       updateFound: 'New update available:',
@@ -1268,7 +1268,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.9';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.10';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1358,7 +1358,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.9').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.10').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1389,7 +1389,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.9', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.10', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
