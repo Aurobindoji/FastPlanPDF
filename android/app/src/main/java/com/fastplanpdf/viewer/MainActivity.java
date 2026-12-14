@@ -26,11 +26,14 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -158,7 +161,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=6");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=7");
     }
 
     @Override
@@ -213,11 +216,21 @@ public class MainActivity extends Activity {
     }
 
     private void queuePdfUri(Uri uri, boolean saveRecent) {
+        queuePdfUri(uri, saveRecent, null);
+    }
+
+    private void queuePdfUri(Uri uri, boolean saveRecent, String displayNameOverride) {
         String id = String.valueOf(pdfSeq.getAndIncrement());
-        String name = resolveDisplayName(uri);
+        String name = (displayNameOverride != null && !displayNameOverride.trim().isEmpty())
+                ? displayNameOverride.trim()
+                : resolveDisplayName(uri);
         long size = resolveFileSize(uri);
         pdfUris.put(id, uri);
-        if (saveRecent) saveRecentItem(uri.toString(), name, size);
+        if (saveRecent) {
+            String localFile = makeStableLocalName(uri.toString(), name);
+            saveRecentItem(uri.toString(), name, size, localFile);
+            cacheRecentCopyAsync(uri, localFile);
+        }
         synchronized (pendingQueue) {
             if (!jsReady) {
                 pendingQueue.add(new PendingPdf(id, name, size));
@@ -225,6 +238,60 @@ public class MainActivity extends Activity {
             }
         }
         dispatchToJs(id, name);
+    }
+
+    private String makeStableLocalName(String uriStr, String name) {
+        String safe = (name != null ? name : "Document.pdf").replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safe.length() > 64) safe = safe.substring(safe.length() - 64);
+        String hash = Integer.toHexString((uriStr + "|" + name).hashCode());
+        return hash + "_" + safe;
+    }
+
+    private void cacheRecentCopyAsync(Uri sourceUri, String localFileName) {
+        if (sourceUri == null || localFileName == null) return;
+        if ((getPackageName() + ".files").equals(sourceUri.getAuthority())) return;
+        new Thread(() -> {
+            try {
+                File dir = new File(getFilesDir(), "recents");
+                if (!dir.exists()) dir.mkdirs();
+                File dst = new File(dir, localFileName);
+                File tmp = new File(dir, localFileName + ".tmp");
+                long maxBytes = 80L * 1024L * 1024L; // 80 MB cap per cached PDF
+                long copied = 0;
+                try (InputStream in = getContentResolver().openInputStream(sourceUri);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    if (in == null) return;
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        copied += n;
+                        if (copied > maxBytes) {
+                            tmp.delete();
+                            return;
+                        }
+                        out.write(buf, 0, n);
+                    }
+                }
+                if (copied > 0) {
+                    if (dst.exists()) dst.delete();
+                    tmp.renameTo(dst);
+                    pruneRecentCache(dir, 15);
+                } else {
+                    tmp.delete();
+                }
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    private void pruneRecentCache(File dir, int maxKeep) {
+        try {
+            File[] files = dir.listFiles((d, nm) -> !nm.endsWith(".tmp"));
+            if (files == null || files.length <= maxKeep) return;
+            Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (int i = maxKeep; i < files.length; i++) {
+                files[i].delete();
+            }
+        } catch (Exception ignored) {}
     }
 
     private void dispatchToJs(String id, String name) {
@@ -235,16 +302,29 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void saveRecentItem(String uriStr, String name, long size) {
+    private void saveRecentItem(String uriStr, String name, long size, String localFile) {
         try {
             SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             JSONArray oldArr = new JSONArray(sp.getString(KEY_RECENTS, "[]"));
+            String preservedLocal = localFile;
             JSONArray nextArr = new JSONArray();
             JSONObject cur = new JSONObject();
+            for (int i = 0; i < oldArr.length(); i++) {
+                JSONObject it = oldArr.optJSONObject(i);
+                if (it == null) continue;
+                if (uriStr.equals(it.optString("uri")) || name.equals(it.optString("name"))) {
+                    if (preservedLocal == null || preservedLocal.isEmpty()) {
+                        preservedLocal = it.optString("localFile", "");
+                    }
+                }
+            }
             cur.put("uri", uriStr);
             cur.put("name", name);
             cur.put("size", size);
             cur.put("ts", System.currentTimeMillis());
+            if (preservedLocal != null && !preservedLocal.isEmpty()) {
+                cur.put("localFile", preservedLocal);
+            }
             nextArr.put(cur);
             for (int i = 0; i < oldArr.length() && nextArr.length() < 25; i++) {
                 JSONObject it = oldArr.optJSONObject(i);
@@ -346,17 +426,45 @@ public class MainActivity extends Activity {
         public void openRecentPdf(String uriStr) {
             if (uriStr == null || uriStr.trim().isEmpty()) return;
             runOnUiThread(() -> {
+                String savedLocal = "";
+                String savedName = "";
+                try {
+                    SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                    JSONArray arr = new JSONArray(sp.getString(KEY_RECENTS, "[]"));
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject it = arr.optJSONObject(i);
+                        if (it != null && uriStr.equals(it.optString("uri"))) {
+                            savedLocal = it.optString("localFile", "");
+                            savedName = it.optString("name", "");
+                            break;
+                        }
+                    }
+                } catch (Exception ignored) {}
+
+                // 1. Try original URI first (if persistable permission is still granted)
                 try {
                     Uri u = Uri.parse(uriStr);
-                    // Verify read access before queuing
                     try (InputStream test = getContentResolver().openInputStream(u)) {
-                        if (test == null) throw new Exception("Unreadable");
+                        if (test != null) {
+                            queuePdfUri(u, true, savedName);
+                            return;
+                        }
                     }
-                    queuePdfUri(u, true);
-                } catch (Exception ex) {
-                    Toast.makeText(MainActivity.this, "यह फ़ाइल हटाई या बदली जा चुकी है — कृपया दोबारा चुनें", Toast.LENGTH_SHORT).show();
-                    pickPdf();
+                } catch (Exception ignored) {}
+
+                // 2. Fallback to persistent private cached copy (survives app close / WhatsApp / File Manager expiry!)
+                if (!savedLocal.isEmpty()) {
+                    File cached = new File(new File(getFilesDir(), "recents"), savedLocal);
+                    if (cached.exists() && cached.isFile() && cached.length() > 0) {
+                        cached.setLastModified(System.currentTimeMillis());
+                        Uri localUri = RecentFileProvider.buildUri(MainActivity.this, savedLocal);
+                        queuePdfUri(localUri, false, savedName);
+                        return;
+                    }
                 }
+
+                Toast.makeText(MainActivity.this, "यह फ़ाइल हटाई या बदली जा चुकी है — कृपया दोबारा चुनें", Toast.LENGTH_SHORT).show();
+                pickPdf();
             });
         }
 
@@ -389,7 +497,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception ex) {
-                return "1.1.2";
+                return "1.1.3";
             }
         }
 
