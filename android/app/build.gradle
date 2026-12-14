@@ -11,8 +11,8 @@ android {
         applicationId 'com.fastplanpdf.viewer'
         minSdk 24
         targetSdk 36
-        versionCode 12
-        versionName '1.1.8'
+        versionCode 13
+        versionName '1.1.9'
     }
 
     // Release signing: the keystore and its passwords never live in the repo.

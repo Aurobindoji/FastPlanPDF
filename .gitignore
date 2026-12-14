@@ -13,6 +13,7 @@ android/local.properties
 android/*.jks
 android/*.keystore
 android/keystore.properties
+android/*.lineage
 HANDOVER.md
 *.log
 .DS_Store
