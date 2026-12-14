@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?android=1&v=2");
+        webView.loadUrl(APP_ORIGIN + "/index.html?android=1&v=3");
     }
 
     @Override

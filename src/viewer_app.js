@@ -1474,12 +1474,12 @@
         root.FastPlanAndroid.pickPdf();
         return;
       }
-      $('fileInput').click();
+      if ($('fileInput')) $('fileInput').click();
     };
-    $('btnOpen').addEventListener('click', triggerOpen);
-    $('btnAddTab').addEventListener('click', triggerOpen);
-    $('btnHeroOpen').addEventListener('click', triggerOpen);
-    $('fileInput').addEventListener('change', (e) => { handleFileList(e.target.files); e.target.value = ''; });
+    if ($('btnOpen')) $('btnOpen').addEventListener('click', triggerOpen);
+    if ($('btnAddTab')) $('btnAddTab').addEventListener('click', triggerOpen);
+    if ($('btnHeroOpen')) $('btnHeroOpen').addEventListener('click', triggerOpen);
+    if ($('fileInput')) $('fileInput').addEventListener('change', (e) => { handleFileList(e.target.files); e.target.value = ''; });
 
     // Placeholders toast handler
     document.addEventListener('click', (e) => {
@@ -2045,19 +2045,25 @@
   };
 
   async function bootstrap() {
-    renderSidebar();
-    resizeCanvas(false);
-    wireEvents();
     if (isAndroidMode) {
-      syncAndroidChrome();
-      const launchedWithPdf = Boolean(root.FastPlanAndroid && typeof root.FastPlanAndroid.wasLaunchedWithPdf === 'function' && root.FastPlanAndroid.wasLaunchedWithPdf());
       const sp = $('mSplash');
       if (sp) {
         const hideSplash = () => sp.classList.add('fade-out');
         sp.addEventListener('click', hideSplash, { once: true });
+        const launchedWithPdf = Boolean(root.FastPlanAndroid && typeof root.FastPlanAndroid.wasLaunchedWithPdf === 'function' && root.FastPlanAndroid.wasLaunchedWithPdf());
         if (launchedWithPdf) hideSplash();
         else setTimeout(hideSplash, 1650);
       }
+    }
+    try {
+      renderSidebar();
+      resizeCanvas(false);
+      wireEvents();
+    } catch (err) {
+      showToast(`Init warning: ${err && err.message ? err.message : err}`);
+    }
+    if (isAndroidMode) {
+      syncAndroidChrome();
       if (root.FastPlanAndroid && typeof root.FastPlanAndroid.onReady === 'function') {
         try { root.FastPlanAndroid.onReady(); } catch (_) {}
       }
