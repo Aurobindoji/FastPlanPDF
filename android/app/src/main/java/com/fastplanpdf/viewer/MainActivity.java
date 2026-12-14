@@ -173,7 +173,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=14");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=15");
     }
 
     @Override
@@ -539,6 +539,10 @@ public class MainActivity extends Activity {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
             sendUpdateState("installer", -1, null);
+            // Step aside: the installer dialog is translucent, and Android kills this app when the
+            // update lands. If our screen stayed visible behind the dialog, Android would restart
+            // it on its own before the user taps "Done" / "Open". Moving our task back avoids that.
+            moveTaskToBack(true);
         } catch (Exception ex) {
             sendUpdateState("error", -1, "Cannot open installer");
         } finally {
@@ -663,7 +667,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception ex) {
-                return "1.1.10";
+                return "1.1.11";
             }
         }
 

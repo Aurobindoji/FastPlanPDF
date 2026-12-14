@@ -309,6 +309,8 @@
       tab.view.y = sy - wy * newZ;
     }
     updateZoomReadout();
+    clampEnds(tab);
+    maybeSwitchPage(tab);
     scheduleRender();
     scheduleHdPatch();
   }
@@ -404,7 +406,14 @@
   // --- Full-Sheet Offscreen Vector Backing Cache (~2200px) -> 120 FPS Zoomed-Out Panning even on 200k+ lines! ---
   function rebuildVectorSheetCache(tab) {
     if (!tab || !tab.vecPage) return;
-    const vp = tab.vecPage;
+    const r = buildSheetCanvas(tab.vecPage, tab.hiddenLayers);
+    tab._vecCache = r.cv;
+    tab._vecCacheScale = r.sc;
+    tab._vecCacheTheme = state.paperTheme;
+  }
+
+  // Renders a whole vector page into an offscreen canvas (used for the active page and the pages above/below it)
+  function buildSheetCanvas(vp, hiddenSet) {
     const isCadDark = state.paperTheme === 'cad-dark';
     const maxDim = Math.max(vp.pageW, vp.pageH);
     const sc = Math.min(2.0, Math.max(0.45, 2200 / Math.max(100, maxDim)));
@@ -416,7 +425,7 @@
     c.fillStyle = isCadDark ? '#161b22' : '#ffffff';
     c.fillRect(0, 0, cw, ch);
 
-    const hidden = tab.hiddenLayers || new Set();
+    const hidden = hiddenSet || new Set();
     c.save();
     c.scale(sc, sc);
     c.lineCap = 'round';
@@ -495,10 +504,7 @@
       drawVectorText(c, tx, col);
     }
     c.restore();
-
-    tab._vecCache = cv;
-    tab._vecCacheScale = sc;
-    tab._vecCacheTheme = state.paperTheme;
+    return { cv, sc };
   }
 
   function rebuildMinimapCache(tab) {
@@ -537,6 +543,277 @@
     tab._mmRot = tab.userRot || 0;
   }
 
+  // --- Continuous multi-page scrolling ---
+  // The active page keeps every live feature (sharp vectors, layers, measure, minimap, search, HD patches).
+  // Pages above / below are drawn from bitmaps; when one reaches the screen centre it becomes the active page
+  // (view shifted by its offset, so nothing jumps). Mouse wheel scrolls multi-page PDFs; Ctrl + wheel zooms.
+  const NB_KEEP = 3;           // keep neighbour pages within ±3 of the active page
+  const NB_MAX_SIDE = 8;       // never lay out more than 8 pages above / below
+  let nbTimer = 0, nbPumping = false;
+
+  function rotNorm(tab) { return (((tab.userRot || 0) % 360) + 360) % 360; }
+  function dimsOf(rawW, rawH, tab) {
+    const r = rotNorm(tab);
+    return (r === 90 || r === 270) ? { w: rawH, h: rawW } : { w: rawW, h: rawH };
+  }
+  function applyRotDims(c, rawW, rawH, rot, scale) {
+    c.scale(scale, scale);
+    if (rot === 90) { c.translate(rawH, 0); c.rotate(Math.PI / 2); }
+    else if (rot === 180) { c.translate(rawW, rawH); c.rotate(Math.PI); }
+    else if (rot === 270) { c.translate(0, rawW); c.rotate(-Math.PI / 2); }
+  }
+  function hasActivePage(tab) { return Boolean(tab && (tab.vecPage || tab.rasPage)); }
+  function isMultiPage(tab) { return Boolean(tab && (tab.pageCount || 1) > 1); }
+  function nbGap(tab) { const d = pageDims(tab); return Math.max(8, Math.max(d.w, d.h) * 0.02); }
+  function nbDims(tab, idx) {
+    const e = tab.nb && tab.nb.get(idx);
+    if (e) return dimsOf(e.pageW, e.pageH, tab);
+    const d = pageDims(tab);
+    return { w: d.w, h: d.h };
+  }
+
+  // Pages next to the active one that touch the screen (world coords relative to the active page).
+  // withNext adds the first off-screen page on each side (to preload it).
+  function neighborLayout(tab, withNext) {
+    const out = [];
+    if (!isMultiPage(tab) || !hasActivePage(tab)) return out;
+    const v = tab.view, d = pageDims(tab), gap = nbGap(tab);
+    const topW = (0 - v.y) / v.zoom, botW = (viewH - v.y) / v.zoom;
+    let y = 0;
+    for (let i = tab.pageIndex - 1, n = 0; i >= 0 && n < NB_MAX_SIDE; i--, n++) {
+      const dd = nbDims(tab, i);
+      y -= gap + dd.h;
+      const vis = y + dd.h >= topW;
+      if (vis || withNext) out.push({ idx: i, x: (d.w - dd.w) * 0.5, y, w: dd.w, h: dd.h, visible: vis });
+      if (!vis) break;
+    }
+    y = d.h;
+    for (let i = tab.pageIndex + 1, n = 0; i < tab.pageCount && n < NB_MAX_SIDE; i++, n++) {
+      const dd = nbDims(tab, i);
+      y += gap;
+      const vis = y <= botW;
+      if (vis || withNext) out.push({ idx: i, x: (d.w - dd.w) * 0.5, y, w: dd.w, h: dd.h, visible: vis });
+      if (!vis) break;
+      y += dd.h;
+    }
+    return out;
+  }
+
+  function drawNeighborPage(tab, L, isCadDark) {
+    const v = tab.view;
+    const sx = v.x + L.x * v.zoom, sy = v.y + L.y * v.zoom, sw = L.w * v.zoom, sh = L.h * v.zoom;
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    ctx.fillRect(sx + 3, sy + 4, sw, sh);
+    ctx.fillStyle = isCadDark ? '#161b22' : '#ffffff';
+    ctx.fillRect(sx, sy, sw, sh);
+    const e = tab.nb && tab.nb.get(L.idx);
+    let src = null, isRas = false;
+    if (e) {
+      if (tab.mode === 'raster' && e.rasPage && e.rasPage.canvas) { src = e.rasPage.canvas; isRas = true; }
+      else if (e.vecPage) {
+        if (!e.cache || e.theme !== state.paperTheme) {
+          const r = buildSheetCanvas(e.vecPage, e.hidden);
+          e.cache = r.cv; e.cacheScale = r.sc; e.theme = state.paperTheme;
+        }
+        src = e.cache;
+      } else if (e.rasPage && e.rasPage.canvas) { src = e.rasPage.canvas; isRas = true; }
+    }
+    if (src) {
+      ctx.save();
+      ctx.translate(sx, sy);
+      applyRotDims(ctx, e.pageW, e.pageH, rotNorm(tab), v.zoom);
+      ctx.imageSmoothingEnabled = true;
+      if (isRas && isCadDark) ctx.filter = RASTER_DARK_FILTER;
+      ctx.drawImage(src, 0, 0, e.pageW, e.pageH);
+      ctx.restore();
+    } else {
+      const fs = Math.max(11, Math.min(24, sw * 0.04));
+      ctx.save();
+      ctx.fillStyle = isCadDark ? '#64748b' : '#94a3b8';
+      ctx.font = `600 ${fs.toFixed(0)}px Segoe UI, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const cy = Math.max(sy + fs, Math.min(sy + sh - fs, viewH * 0.5));
+      ctx.fillText(`${state.lang === 'hi' ? 'पेज' : 'Page'} ${L.idx + 1}`, sx + sw * 0.5, cy);
+      ctx.restore();
+    }
+  }
+
+  function freeNeighbor(e) {
+    if (e && e.rasPage && e.rasPage !== (activeTab() || {}).rasPage) {
+      try { if (e.rasPage._activeRenderTask) e.rasPage._activeRenderTask.cancel(); } catch (_) {}
+      try { e.rasPage.page.cleanup(); } catch (_) {}
+    }
+  }
+
+  function clearNeighbors(tab) {
+    if (!tab) return;
+    if (tab.nb) tab.nb.forEach(freeNeighbor);
+    tab.nb = new Map();
+    tab.nbFailed = new Set();
+    tab.nbGen = (tab.nbGen || 0) + 1;
+  }
+
+  async function loadNeighbor(tab, idx) {
+    if (!tab.nb) clearNeighbors(tab);
+    if (!tab.nbLoading) tab.nbLoading = new Set();
+    tab.nbLoading.add(idx);
+    const gen = tab.nbGen, mode = tab.mode;
+    const e = { idx, pageW: 0, pageH: 0, vecPage: null, rasPage: null, cache: null, cacheScale: 0, theme: null, hidden: null };
+    try {
+      if (mode === 'vector' && tab.vecDoc && VectorEngine) {
+        const vp = await VectorEngine.buildVectorPage(tab.vecDoc, idx);
+        if (vp && vp.ok) {
+          e.vecPage = vp; e.pageW = vp.pageW; e.pageH = vp.pageH;
+          e.hidden = new Set();
+          (vp.layers || []).forEach((ly) => { if (!ly.visible) e.hidden.add(ly.name); });
+        }
+      } else if (RasterEngine) {
+        if (!tab.rasDoc) { try { tab.rasDoc = await RasterEngine.openDocument(tab.bytes); } catch (_) {} }
+        if (tab.rasDoc && idx < (tab.rasDoc.numPages || 0)) {
+          const rp = await RasterEngine.renderBasePage(tab.rasDoc, idx);
+          if (rp) { e.rasPage = rp; e.pageW = rp.pageW; e.pageH = rp.pageH; }
+        }
+      }
+    } catch (_) {}
+    tab.nbLoading.delete(idx);
+    if (tab.nbGen !== gen || tab.mode !== mode || !state.tabs.includes(tab)) { freeNeighbor(e); return; }
+    if (e.vecPage || e.rasPage) tab.nb.set(idx, e);
+    else tab.nbFailed.add(idx);
+  }
+
+  function evictNeighbors(tab) {
+    if (!tab || !tab.nb) return;
+    const lay = neighborLayout(tab, false).map((L) => L.idx);
+    tab.nb.forEach((e, idx) => {
+      if (Math.abs(idx - tab.pageIndex) > NB_KEEP && !lay.includes(idx)) { freeNeighbor(e); tab.nb.delete(idx); }
+    });
+  }
+
+  function scheduleNeighborLoads() {
+    if (nbTimer) return;
+    nbTimer = setTimeout(() => { nbTimer = 0; pumpNeighbors(); }, 80);
+  }
+
+  async function pumpNeighbors() {
+    const tab = activeTab();
+    if (nbPumping || !isMultiPage(tab) || !hasActivePage(tab)) return;
+    nbPumping = true;
+    try {
+      for (let guard = 0; guard < 16; guard++) {
+        if (activeTab() !== tab || dragging) break;
+        if (!tab.nb) clearNeighbors(tab);
+        const want = neighborLayout(tab, true).map((L) => L.idx);
+        if (tab.pageIndex > 0) want.push(tab.pageIndex - 1);
+        if (tab.pageIndex < tab.pageCount - 1) want.push(tab.pageIndex + 1);
+        want.sort((a, b) => Math.abs(a - tab.pageIndex) - Math.abs(b - tab.pageIndex));
+        const next = want.find((i) => i !== tab.pageIndex && !tab.nb.has(i) &&
+          !(tab.nbLoading && tab.nbLoading.has(i)) && !tab.nbFailed.has(i));
+        if (next === undefined) break;
+        await loadNeighbor(tab, next);
+        if (activeTab() === tab) { maybeSwitchPage(tab); scheduleRender(); }
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      if (activeTab() === tab) evictNeighbors(tab);
+    } finally {
+      nbPumping = false;
+    }
+  }
+
+  // Make a loaded neighbour the active page without moving anything on screen
+  function activatePage(tab, L) {
+    const e = tab.nb && tab.nb.get(L.idx);
+    if (!e) return false;
+    const curRef = tab.vecPage || tab.rasPage;
+    if (curRef) {
+      tab.nb.set(tab.pageIndex, {
+        idx: tab.pageIndex, pageW: curRef.pageW, pageH: curRef.pageH,
+        vecPage: tab.vecPage, rasPage: tab.rasPage,
+        cache: tab._vecCache, cacheScale: tab._vecCacheScale, theme: tab._vecCacheTheme,
+        hidden: tab.hiddenLayers
+      });
+    }
+    tab.nb.delete(L.idx);
+    tab.vecPage = e.vecPage;
+    tab.rasPage = e.rasPage;
+    tab.hiddenLayers = e.hidden || new Set();
+    const cacheOk = Boolean(e.cache && e.theme === state.paperTheme);
+    tab._vecCache = cacheOk ? e.cache : null;
+    tab._vecCacheScale = cacheOk ? e.cacheScale : 0;
+    tab._vecCacheTheme = cacheOk ? e.theme : null;
+    const v = tab.view;
+    const dx = L.x * v.zoom, dy = L.y * v.zoom;
+    v.x += dx; v.y += dy;
+    if (dragging && dragViewStart) { dragViewStart.x += dx; dragViewStart.y += dy; }
+    tab.pageIndex = L.idx;
+    tab.searchMatches = [];
+    tab.searchIdx = 0;
+    tab.measurePts = [];
+    tab._mmCache = null;
+    $('pageInput').value = L.idx + 1;
+    updateStageScrollbar(tab);
+    cacheCurrentThumb(tab);
+    if (state.activePanel === 'thumbs' && state.sidebarOpen && thumbListMeta.tabId === tab.id && thumbListMeta.pageCount === tab.pageCount) {
+      syncActiveThumbCard(tab, true);
+    } else if (state.sidebarOpen) {
+      renderSidebar(false);
+    }
+    updateToolbarState();
+    ensurePulseLoop();
+    return true;
+  }
+
+  // If another page is now under the screen centre, make it active (loads it first if needed)
+  function maybeSwitchPage(tab) {
+    if (!isMultiPage(tab) || !hasActivePage(tab)) return false;
+    const v = tab.view, d = pageDims(tab), gap = nbGap(tab);
+    const cy = (viewH * 0.5 - v.y) / v.zoom;
+    if (cy >= -gap * 0.5 && cy <= d.h + gap * 0.5) return false;
+    const lay = neighborLayout(tab, true);
+    if (!lay.length) return false;
+    let target = lay.find((L) => cy >= L.y - gap * 0.5 && cy <= L.y + L.h + gap * 0.5);
+    if (!target) {
+      target = lay.reduce((best, L) => {
+        const dist = Math.abs(cy - (L.y + L.h * 0.5));
+        return (!best || dist < best.dist) ? { L, dist } : best;
+      }, null).L;
+    }
+    if (tab.nb && tab.nb.has(target.idx)) {
+      const ok = activatePage(tab, target);
+      if (ok) clampEnds(tab);
+      return ok;
+    }
+    if (tab.nbFailed && tab.nbFailed.has(target.idx) && !dragging) {
+      // Page could not be prepared in the background: load it the normal way
+      loadTabPage(tab, target.idx, false, { preserveZoom: true, quietBusy: true });
+      return true;
+    }
+    scheduleNeighborLoads();
+    return false;
+  }
+
+  // Stop at the first / last page instead of scrolling into empty space
+  function clampEnds(tab) {
+    if (!isMultiPage(tab) || !hasActivePage(tab)) return;
+    const v = tab.view, d = pageDims(tab), h = d.h * v.zoom;
+    if (tab.pageIndex === 0) {
+      const lim = Math.max(20, (viewH - h) * 0.5);
+      if (v.y > lim) v.y = lim;
+    }
+    if (tab.pageIndex === tab.pageCount - 1) {
+      const lim = Math.min(viewH - 20, (viewH + h) * 0.5);
+      if (v.y + h < lim) v.y = lim - h;
+    }
+  }
+
+  function afterScroll(tab, withHd) {
+    clampEnds(tab);
+    maybeSwitchPage(tab);
+    scheduleRender();
+    scheduleNeighborLoads();
+    if (withHd) scheduleHdPatch();
+  }
+
   // --- Main 60-120 FPS Renderer ---
   function renderNow() {
     const tab = activeTab();
@@ -548,6 +825,12 @@
     if (!tab) return;
     const d = pageDims(tab);
     const v = tab.view;
+
+    // Pages above / below the active page (continuous scrolling)
+    if (isMultiPage(tab) && hasActivePage(tab)) {
+      const nbs = neighborLayout(tab, false);
+      for (let i = 0; i < nbs.length; i++) drawNeighborPage(tab, nbs[i], isCadDark);
+    }
 
     // Sheet drop shadow + crisp background
     const s0 = worldToScreen(0, 0, tab);
@@ -799,6 +1082,7 @@
     }
 
     renderMinimap(tab);
+    if (isMultiPage(tab)) scheduleNeighborLoads();
   }
 
   function formatDistance(distPt, tab) {
@@ -1017,6 +1301,11 @@
       } else {
         showToast(`🖼️ HD Raster मोड (पेज ${pIdx + 1}/${tab.pageCount})`);
       }
+      if (tab.pageCount > 1) {
+        setTimeout(() => showToast(state.lang === 'hi'
+          ? '🖱️ माउस व्हील = पेज स्क्रॉल • Ctrl + व्हील = ज़ूम'
+          : '🖱️ Mouse wheel = scroll pages • Ctrl + wheel = zoom', 3200), 3100);
+      }
     }
   }
 
@@ -1058,6 +1347,7 @@
 
     tab.mode = newMode;
     tab._mmCache = null;
+    clearNeighbors(tab);
     if (newMode === 'vector' && tab.vecPage && (!tab._vecCache || tab._vecCacheTheme !== state.paperTheme)) {
       rebuildVectorSheetCache(tab);
     }
@@ -1275,7 +1565,10 @@
         <div class="set-row"><span>पेपर थीम</span><button id="setPaperBtn" class="tb-btn" style="border-color:#454852">${state.paperTheme === 'white' ? '📄 सफ़ेद पेपर' : '🌙 Dark CAD'}</button></div>
         <div class="set-row"><span>कॉर्नर मिनिमैप</span><input id="setMmChk" type="checkbox" ${state.showMinimap ? 'checked' : ''} /></div>
         <div class="set-row"><span>भाषा (Language)</span><button id="setLangBtn" class="tb-btn" style="border-color:#454852">${state.lang === 'hi' ? 'हिन्दी' : 'English'}</button></div>
+        <div class="set-row"><span>ऐप अपडेट <b id="setVer" style="color:#93c5fd"></b></span><button id="setUpdBtn" class="tb-btn" style="border-color:#454852">🔄 अपडेट जाँचें</button></div>
       `;
+      getAppVersion().then((v) => { if ($('setVer')) $('setVer').textContent = v ? `v${v}` : ''; });
+      $('setUpdBtn').addEventListener('click', checkDesktopUpdate);
       $('setPaperBtn').addEventListener('click', () => { togglePaperTheme(); renderSidebar(); });
       $('setMmChk').addEventListener('change', (e) => { state.showMinimap = e.target.checked; updateToolbarState(); scheduleRender(); });
       $('setLangBtn').addEventListener('click', () => { state.lang = state.lang === 'hi' ? 'en' : 'hi'; renderSidebar(); updateToolbarState(); });
@@ -1283,6 +1576,77 @@
       const names = { bookmarks: 'Bookmarks / Outline', attach: 'Attachments', annotate: 'Annotate & Markup', sign: 'Sign & Stamp' };
       titleEl.textContent = names[state.activePanel] || 'Tool';
       bodyEl.innerHTML = `<div class="sb-placeholder">🔧 <b>${titleEl.textContent}</b><br/><br/>यह टूल अभी प्लेसहोल्डर के रूप में जुड़ा है—अगले चरण में सक्रिय किया जाएगा।</div>`;
+    }
+  }
+
+  // --- App update (Windows desktop, Tauri) ---
+  // Manual only (no background network use). Installed build: download Setup in the app, verify
+  // SHA-256 + size against the GitHub release asset, run it, app closes. Portable EXE: open releases page.
+  let updPending = null;
+  async function getAppVersion() {
+    const invoke = getTauriInvoke();
+    if (invoke) { try { return String(await invoke('app_version')); } catch (_) {} }
+    return '';
+  }
+  function compareSemver(a, b) {
+    const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    return 0;
+  }
+  function updDialog(body, opts) {
+    const o = opts || {};
+    $('updDlg').classList.remove('hidden');
+    if (body !== null) $('updBody').innerHTML = body;
+    $('updProg').classList.toggle('hidden', !o.busy);
+    $('updStatus').textContent = o.status || '';
+    $('updStatus').classList.toggle('err', Boolean(o.err));
+    const go = $('updGo');
+    go.classList.toggle('hidden', !o.goLabel);
+    go.textContent = o.goLabel || '';
+    go.disabled = Boolean(o.busy);
+  }
+  async function checkDesktopUpdate() {
+    const invoke = getTauriInvoke();
+    const cur = await getAppVersion();
+    updPending = null;
+    updDialog('अपडेट जाँचा जा रहा है…', { busy: true });
+    try {
+      const r = await fetch('https://api.github.com/repos/Aurobindoji/FastPlanPDF/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const rel = await r.json();
+      const tag = String(rel.tag_name || '');
+      const setup = (rel.assets || []).find((a) => /-setup-.*\.exe$/i.test(String(a.name || '')));
+      if (!cur || compareSemver(tag, cur) <= 0) {
+        updDialog(`<span style="color:#4ade80;font-weight:700">आपका ऐप नवीनतम वर्ज़न पर है ✅</span><br/>वर्तमान वर्ज़न: <b>v${cur || '?'}</b>`, {});
+        return;
+      }
+      const installed = invoke ? Boolean(await invoke('is_installed_build').catch(() => false)) : false;
+      const dg = setup && String(setup.digest || '').startsWith('sha256:') ? String(setup.digest).slice(7) : '';
+      updPending = { tag, installed, url: setup ? setup.browser_download_url : '', sha256: dg, size: setup ? Number(setup.size) || 0 : 0 };
+      const canInApp = installed && setup && dg;
+      updDialog(`नया अपडेट उपलब्ध है: <b>${tag}</b><br/><span style="color:#94a3b8">वर्तमान वर्ज़न: v${cur}</span>`
+        + (canInApp ? '' : '<br/><span style="color:#94a3b8">यह Portable ऐप है — डाउनलोड पेज ब्राउज़र में खुलेगा।</span>'),
+        { goLabel: canInApp ? 'अपडेट करें' : 'डाउनलोड पेज खोलें' });
+      updPending.inApp = Boolean(canInApp);
+    } catch (err) {
+      updDialog(null, { status: `अपडेट जाँच नहीं हो सकी (इंटरनेट चेक करें): ${err && err.message ? err.message : err}`, err: true });
+    }
+  }
+  async function runDesktopUpdate() {
+    const invoke = getTauriInvoke();
+    if (!updPending || !invoke) return;
+    if (!updPending.inApp) {
+      try { await invoke('open_releases_page'); $('updDlg').classList.add('hidden'); }
+      catch (err) { updDialog(null, { status: `पेज नहीं खुल सका: ${err}`, err: true, goLabel: 'डाउनलोड पेज खोलें' }); }
+      return;
+    }
+    updDialog(null, { busy: true, status: 'अपडेट डाउनलोड हो रहा है… (फ़ाइल की जाँच के बाद इंस्टॉलर खुलेगा और यह ऐप बंद हो जाएगा)', goLabel: 'अपडेट करें' });
+    try {
+      await invoke('download_and_run_update', { url: updPending.url, sha256: updPending.sha256, size: updPending.size });
+      updDialog(null, { status: 'इंस्टॉलर खुल गया है — ऐप बंद हो रहा है…' });
+    } catch (err) {
+      updDialog(null, { status: `अपडेट नहीं हो सका: ${err}`, err: true, goLabel: 'फिर कोशिश करें' });
     }
   }
 
@@ -1464,6 +1828,8 @@
   }
 
   function wireEvents() {
+    if ($('updClose')) $('updClose').addEventListener('click', () => $('updDlg').classList.add('hidden'));
+    if ($('updGo')) $('updGo').addEventListener('click', runDesktopUpdate);
     root.addEventListener('resize', () => resizeCanvas(true));
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => resizeCanvas(true)).observe(stageWrap);
@@ -1687,7 +2053,19 @@
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
       const rect = canvas.getBoundingClientRect();
-      zoomAt(e.clientX - rect.left, e.clientY - rect.top, e.deltaY < 0 ? 1.24 : (1 / 1.24));
+      const tab = activeTab();
+      if (!tab) return;
+      if (e.ctrlKey || !isMultiPage(tab)) {
+        zoomAt(e.clientX - rect.left, e.clientY - rect.top, e.deltaY < 0 ? 1.24 : (1 / 1.24));
+        return;
+      }
+      // Multi-page PDF: wheel scrolls through the pages (Shift + wheel = sideways)
+      const unit = e.deltaMode === 1 ? 32 : (e.deltaMode === 2 ? viewH * 0.9 : 1);
+      let dx = (e.deltaX || 0) * unit, dy = (e.deltaY || 0) * unit;
+      if (e.shiftKey && !dx) { dx = dy; dy = 0; }
+      tab.view.x -= dx;
+      tab.view.y -= dy;
+      afterScroll(tab, true);
     }, { passive: false });
 
     canvas.addEventListener('mousedown', (e) => {
@@ -1738,6 +2116,12 @@
       if (dragging && dragStart && dragViewStart) {
         tab.view.x = dragViewStart.x + (e.clientX - dragStart.x);
         tab.view.y = dragViewStart.y + (e.clientY - dragStart.y);
+        if (isMultiPage(tab)) {
+          const before = tab.view.y;
+          clampEnds(tab);
+          if (tab.view.y !== before) dragViewStart.y += tab.view.y - before;
+          maybeSwitchPage(tab);
+        }
         scheduleRender(); return;
       }
       if (mmDragging) { jumpFromMinimap(e); return; }

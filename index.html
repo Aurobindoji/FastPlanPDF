@@ -188,6 +188,20 @@
 
   <div id="toast" class="toast"></div>
 
+  <!-- App update dialog (opened from Settings → अपडेट जाँचें) -->
+  <div id="updDlg" class="upd-dlg hidden">
+    <div class="upd-card">
+      <h3 id="updTitle">ऐप अपडेट</h3>
+      <div id="updBody" class="upd-body"></div>
+      <div id="updProg" class="upd-prog hidden"><i></i></div>
+      <div id="updStatus" class="upd-status"></div>
+      <div class="upd-actions">
+        <button id="updClose" class="tb-btn tb-chip" type="button">बंद करें</button>
+        <button id="updGo" class="tb-btn active hidden" type="button">अपडेट करें</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Local Offline Engines -->
   <script src="src/vendor/pdf.min.js"></script>
   <script src="src/pdf_core.js"></script>
