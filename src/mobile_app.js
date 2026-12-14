@@ -1220,6 +1220,7 @@
 
     // ☰ Hamburger Menu, Recent Files Drawer & HI/EN Language Switcher
     $('mBtnMenu').addEventListener('click', () => setDrawerOpen(true));
+    if ($('mHomeMenu')) $('mHomeMenu').addEventListener('click', () => setDrawerOpen(true));
     $('mBtnDrawerClose').addEventListener('click', () => setDrawerOpen(false));
     $('mDrawerBackdrop').addEventListener('click', () => setDrawerOpen(false));
     if ($('mLangHi')) $('mLangHi').addEventListener('click', () => setLanguage('hi'));
@@ -1253,7 +1254,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.7';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.8';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1310,7 +1311,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.7').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.8').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1338,7 +1339,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.7', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.8', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }

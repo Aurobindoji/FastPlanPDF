@@ -298,10 +298,10 @@ html, body {
 }
 .m-home-hdr {
   height: 58px;
-  padding: 0 18px;
+  padding: 0 18px 0 6px;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
   background: #181a20;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   flex-shrink: 0;
