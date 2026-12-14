@@ -1,46 +1,52 @@
 /* ==========================================================================
-   FastPlanPDF — Dedicated Native-Grade Smartphone UI (Active ONLY on Android)
-   Desktop Windows UI remains 100% untouched when body does NOT have .is-android
+   FastPlanPDF Mobile v1.1 — 100% Standalone Scratch Smartphone Stylesheet
    ========================================================================== */
+* { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
 
-/* Hide mobile-only shells on Desktop */
-.m-splash, .m-home, .m-reader-bar, .m-page-pill, .m-jump-sheet { display: none; }
-
-html.is-android,
-html.is-android body {
-  background: #0e0f14;
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0d1018;
+  color: #f3f4f6;
+  font-family: "Segoe UI", Roboto, system-ui, -apple-system, sans-serif;
   overscroll-behavior: none;
-  -webkit-tap-highlight-color: transparent;
 }
 
-/* Completely hide ALL desktop chrome on Android Smartphone from Frame 0 */
-html.is-android .tab-bar,
-html.is-android .toolbar,
-html.is-android .left-rail,
-html.is-android .left-sidebar,
-html.is-android .status-bar,
-html.is-android .empty-drop,
-html.is-android .minimap-box,
-html.is-android .measure-bar,
-html.is-android .zoom-menu,
-html.is-android .search-pop {
-  display: none !important;
-}
+.hidden { display: none !important; }
 
-html.is-android .workspace {
+/* Brand Folded-Sheet PDF Badge */
+.logo-pdf {
   position: relative;
-  width: 100%;
-  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px 0 7px;
+  border-radius: 5px 2px 5px 5px;
+  background: linear-gradient(145deg, #ef4444 0%, #dc2626 55%, #991b1b 100%);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.45);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.logo-pdf::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  background: linear-gradient(225deg, #181a20 50%, rgba(255, 255, 255, 0.45) 50%);
 }
 
-html.is-android .stage-wrap {
-  width: 100%;
-  height: 100%;
-  background: #1e2026;
-}
-
-/* 1. Cinematic Animated Professional Splash Screen (GPS Photo Stamp Aesthetic) */
-html.is-android .m-splash {
+/* 1. Cinematic Animated Splash Screen (GPS Photo Stamp Style) */
+.m-splash {
   position: fixed;
   inset: 0;
   z-index: 500;
@@ -51,7 +57,7 @@ html.is-android .m-splash {
   background: radial-gradient(circle at 50% 42%, #172033 0%, #101522 52%, #090c14 100%);
   transition: opacity 0.42s ease, transform 0.42s ease, visibility 0.42s ease;
 }
-html.is-android .m-splash.fade-out {
+.m-splash.fade-out {
   opacity: 0;
   transform: scale(1.06);
   visibility: hidden;
@@ -208,18 +214,79 @@ html.is-android .m-splash.fade-out {
   letter-spacing: 0.8px;
 }
 
-/* 2. Clean Smartphone Home Screen (Recent PDFs + Material Crimson FAB) */
-html.is-android .m-home {
+/* 2. Full-Screen 60 FPS Stage */
+.m-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #1e2026;
+  overflow: hidden;
+}
+#mCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* Right-Edge Touch Page Scrub Bar */
+.m-scrollbar {
+  position: fixed;
+  top: 62px;
+  right: 2px;
+  bottom: 20px;
+  width: 22px;
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 4px;
+  touch-action: none;
+}
+.m-scroll-track {
+  position: relative;
+  flex: 1;
+  width: 100%;
+}
+.m-scroll-thumb {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 0;
+  height: 44px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.55);
+  transition: background 0.12s;
+}
+.m-scroll-thumb.dragging {
+  background: #ef4444;
+  left: 1px;
+  right: 1px;
+}
+.m-scroll-tip {
+  position: absolute;
+  right: 28px;
+  top: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid #ef4444;
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: Consolas, monospace;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+/* 3. Clean Empty Home (Only when opened directly with NO PDF yet) */
+.m-home {
   position: fixed;
   inset: 0;
-  z-index: 200;
+  z-index: 120;
   display: flex;
   flex-direction: column;
   background: #121318;
-  color: #f3f4f6;
-}
-html.is-android .m-home.hidden {
-  display: none;
 }
 .m-home-hdr {
   height: 58px;
@@ -231,36 +298,10 @@ html.is-android .m-home.hidden {
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   flex-shrink: 0;
 }
-.m-home-hdr .logo-pdf {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 8px 0 7px;
-  border-radius: 5px 2px 5px 5px;
-  background: linear-gradient(145deg, #ef4444 0%, #dc2626 55%, #991b1b 100%);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.8px;
-  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.45);
-  overflow: hidden;
-}
-.m-home-hdr .logo-pdf::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 7px;
-  height: 7px;
-  background: linear-gradient(225deg, #181a20 50%, rgba(255, 255, 255, 0.45) 50%);
-}
 .m-home-hdr h1 {
   margin: 0;
   font-size: 18px;
   font-weight: 800;
-  letter-spacing: 0.2px;
   color: #ffffff;
 }
 .m-home-body {
@@ -269,7 +310,7 @@ html.is-android .m-home.hidden {
   padding: 16px 14px 96px;
 }
 .m-home-sec {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.8px;
@@ -284,30 +325,33 @@ html.is-android .m-home.hidden {
 .m-recent-item {
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding: 13px 14px;
-  border-radius: 14px;
+  gap: 12px;
+  padding: 12px 13px;
+  border-radius: 13px;
   background: #1b1d24;
   border: 1px solid rgba(255, 255, 255, 0.06);
   cursor: pointer;
-  transition: background 0.15s, transform 0.1s;
+  transition: background 0.14s, transform 0.1s;
 }
 .m-recent-item:active {
   background: #252833;
   transform: scale(0.985);
 }
+.m-recent-item.current {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.1);
+}
 .m-recent-ic {
-  width: 40px;
-  height: 44px;
+  width: 38px;
+  height: 42px;
   border-radius: 8px;
   background: linear-gradient(145deg, rgba(239, 68, 68, 0.22), rgba(153, 27, 27, 0.34));
-  border: 1px solid rgba(239, 68, 68, 0.4);
+  border: 1px solid rgba(239, 68, 68, 0.42);
   display: grid;
   place-items: center;
   color: #f87171;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 900;
-  letter-spacing: 0.5px;
   flex-shrink: 0;
 }
 .m-recent-info {
@@ -315,7 +359,7 @@ html.is-android .m-home.hidden {
   min-width: 0;
 }
 .m-recent-name {
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 700;
   color: #f9fafb;
   white-space: nowrap;
@@ -324,7 +368,7 @@ html.is-android .m-home.hidden {
   margin-bottom: 3px;
 }
 .m-recent-meta {
-  font-size: 11.5px;
+  font-size: 11px;
   color: #9ca3af;
 }
 .m-recent-chev {
@@ -332,27 +376,27 @@ html.is-android .m-home.hidden {
   font-size: 18px;
   flex-shrink: 0;
 }
-.m-empty-home {
+.m-empty-box {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 76px 24px 20px;
+  padding: 64px 20px 20px;
   color: #9ca3af;
 }
-.m-empty-home svg {
-  width: 68px;
-  height: 68px;
+.m-empty-box svg {
+  width: 60px;
+  height: 60px;
   opacity: 0.35;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
-.m-empty-home b {
-  font-size: 15.5px;
+.m-empty-box b {
+  font-size: 15px;
   color: #e5e7eb;
   margin-bottom: 6px;
 }
-.m-empty-home span {
+.m-empty-box span {
   font-size: 12.5px;
   line-height: 1.5;
   max-width: 240px;
@@ -361,7 +405,7 @@ html.is-android .m-home.hidden {
   position: fixed;
   right: 20px;
   bottom: 24px;
-  z-index: 210;
+  z-index: 130;
   width: 58px;
   height: 58px;
   border-radius: 18px;
@@ -372,14 +416,11 @@ html.is-android .m-home.hidden {
   place-items: center;
   box-shadow: 0 10px 26px rgba(220, 38, 38, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.28);
   cursor: pointer;
-  transition: transform 0.14s ease;
 }
-.m-fab:active {
-  transform: scale(0.92);
-}
+.m-fab:active { transform: scale(0.92); }
 
-/* 3. Minimal Smartphone PDF Reader Top Bar (ONLY Back + Title + Magnifying Glass Search + Network-Topology Share) */
-html.is-android .m-reader-bar {
+/* 4. Minimal Smartphone Top Bar (☰ + Title + 🔍 Magnifying Glass + Network-Topology Share) */
+.m-top-bar {
   position: fixed;
   top: 0;
   left: 0;
@@ -389,21 +430,23 @@ html.is-android .m-reader-bar {
   padding: 0 8px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  background: rgba(20, 22, 28, 0.94);
+  background: rgba(18, 20, 27, 0.94);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.36);
   transition: transform 0.24s ease, opacity 0.24s ease;
 }
-html.is-android .m-reader-bar.hidden {
-  display: none;
-}
-html.is-android .m-reader-bar.immersive-hide {
+.m-top-bar.immersive-hide {
   transform: translateY(-100%);
   opacity: 0;
   pointer-events: none;
+}
+.m-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
 }
 .m-icon-btn {
   width: 42px;
@@ -416,11 +459,8 @@ html.is-android .m-reader-bar.immersive-hide {
   place-items: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.15s;
 }
-.m-icon-btn:active {
-  background: rgba(255, 255, 255, 0.14);
-}
+.m-icon-btn:active { background: rgba(255, 255, 255, 0.14); }
 .m-icon-btn svg {
   width: 22px;
   height: 22px;
@@ -441,40 +481,20 @@ html.is-android .m-reader-bar.immersive-hide {
   text-overflow: ellipsis;
   padding: 0 4px;
 }
-
-/* Inline Search Mode inside Top Bar */
-.m-search-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-}
-.m-search-row.hidden, .m-normal-row.hidden {
-  display: none;
-}
-.m-normal-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-}
 .m-search-inp {
   flex: 1;
   min-width: 0;
   height: 36px;
   padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.08);
   color: #ffffff;
   font-size: 14px;
   outline: none;
   user-select: text;
 }
-.m-search-inp:focus {
-  border-color: #ef4444;
-  background: rgba(255, 255, 255, 0.12);
-}
+.m-search-inp:focus { border-color: #ef4444; background: rgba(255, 255, 255, 0.13); }
 .m-search-cnt {
   font-size: 11.5px;
   font-family: Consolas, monospace;
@@ -495,25 +515,102 @@ html.is-android .m-reader-bar.immersive-hide {
   cursor: pointer;
   flex-shrink: 0;
 }
-.m-sm-btn:active {
-  background: rgba(255, 255, 255, 0.14);
+.m-sm-btn:active { background: rgba(255, 255, 255, 0.14); }
+
+/* 5. Left Slide-In Recent Files Drawer (Opened by ☰) */
+.m-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+.m-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 260;
+  width: min(82vw, 316px);
+  background: #14161d;
+  border-right: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 12px 0 36px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(-105%);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.m-drawer.open {
+  transform: translateX(0);
+}
+.m-drawer-hdr {
+  height: 58px;
+  padding: 0 8px 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #181a22;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
+}
+.m-drawer-brand {
+  flex: 1;
+  font-size: 17px;
+  font-weight: 800;
+  color: #ffffff;
+}
+.m-drawer-actions {
+  padding: 14px 14px 8px;
+  flex-shrink: 0;
+}
+.m-open-btn {
+  width: 100%;
+  height: 44px;
+  border-radius: 12px;
+  border: none;
+  background: linear-gradient(135deg, #f43f5e, #dc2626);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 6px 18px rgba(220, 38, 38, 0.35);
+  cursor: pointer;
+}
+.m-open-btn:active { transform: scale(0.98); }
+.m-drawer-sec {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: #9ca3af;
+  padding: 10px 16px 8px;
+  flex-shrink: 0;
+}
+.m-drawer-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 12px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-/* 4. Subtle Floating Bottom Page Pill */
-html.is-android .m-page-pill {
+/* 6. Floating Bottom Page Pill & Jump Sheet */
+.m-page-pill {
   position: fixed;
   left: 50%;
   bottom: 20px;
   transform: translateX(-50%);
   z-index: 155;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
   height: 36px;
   padding: 0 16px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(20, 22, 28, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(18, 20, 27, 0.88);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   color: #f9fafb;
@@ -524,28 +621,21 @@ html.is-android .m-page-pill {
   cursor: pointer;
   transition: transform 0.24s ease, opacity 0.24s ease;
 }
-html.is-android .m-page-pill.hidden {
-  display: none;
-}
-html.is-android .m-page-pill.immersive-hide {
+.m-page-pill.immersive-hide {
   transform: translate(-50%, 64px);
   opacity: 0;
   pointer-events: none;
 }
 
-/* Clean Tap-to-Jump Page Modal on Mobile */
-html.is-android .m-jump-sheet {
+.m-jump-sheet {
   position: fixed;
   inset: 0;
   z-index: 300;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.56);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
-}
-html.is-android .m-jump-sheet.hidden {
-  display: none;
 }
 .m-jump-card {
   width: 100%;
@@ -559,17 +649,8 @@ html.is-android .m-jump-sheet.hidden {
   flex-direction: column;
   gap: 14px;
 }
-.m-jump-card h3 {
-  margin: 0;
-  font-size: 15.5px;
-  font-weight: 700;
-  color: #ffffff;
-}
-.m-jump-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
+.m-jump-card h3 { margin: 0; font-size: 15.5px; font-weight: 700; color: #fff; }
+.m-jump-row { display: flex; align-items: center; gap: 10px; }
 .m-jump-inp {
   flex: 1;
   height: 42px;
@@ -584,14 +665,9 @@ html.is-android .m-jump-sheet.hidden {
   outline: none;
   user-select: text;
 }
-.m-jump-inp:focus {
-  border-color: #ef4444;
-}
-.m-jump-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
+.m-jump-inp:focus { border-color: #ef4444; }
+.m-jump-max { color: #9ca3af; font-family: Consolas, monospace; font-size: 14px; }
+.m-jump-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .m-btn-ghost {
   height: 36px;
   padding: 0 14px;
@@ -615,24 +691,53 @@ html.is-android .m-jump-sheet.hidden {
   cursor: pointer;
 }
 
-/* Sleek Right-Edge Page Scrub Bar on Android Multi-Page PDFs */
-html.is-android .stage-scrollbar {
-  top: 60px;
-  bottom: 16px;
-  width: 20px;
-  background: transparent;
-  border-left: none;
-  padding: 4px 3px;
+/* Loading & Toast */
+.m-busy {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 220;
+  padding: 12px 20px;
+  border-radius: 12px;
+  background: rgba(20, 22, 28, 0.94);
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
 }
-html.is-android .stage-scroll-thumb {
-  background: rgba(148, 163, 184, 0.55);
-  border-radius: 99px;
+.m-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2.5px solid rgba(255, 255, 255, 0.16);
+  border-top-color: #ef4444;
+  border-radius: 50%;
+  animation: mSpin 0.7s linear infinite;
 }
-html.is-android .stage-scroll-thumb.dragging {
-  background: #ef4444;
-}
-html.is-android .toast {
-  bottom: 68px;
+@keyframes mSpin { to { transform: rotate(360deg); } }
+
+.m-toast {
+  position: fixed;
+  bottom: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 400;
   max-width: 86vw;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid #38bdf8;
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
   text-align: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
 }
+.m-toast.show { opacity: 1; }
