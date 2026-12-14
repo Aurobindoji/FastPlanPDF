@@ -52,7 +52,7 @@
       updateFound: 'नया अपडेट उपलब्ध है:',
       updateUpToDate: 'आपका ऐप नवीनतम वर्ज़न पर है ✅',
       updateErr: 'अपडेट जाँच नहीं हो सकी (इंटरनेट चेक करें): ',
-      loading: 'लोड हो रहा है…',
+      loading: 'फ़ाइल खुल रही है…',
       pageLbl: 'पेज',
       invalidPdf: 'यह PDF एन्क्रिप्टेड या अमान्य है।',
       shareOnlyAndroid: 'शेयर शीट केवल Android ऐप में उपलब्ध है',
@@ -78,7 +78,7 @@
       updateFound: 'New update available:',
       updateUpToDate: 'You are already on the latest version ✅',
       updateErr: 'Update check failed (check internet): ',
-      loading: 'Loading…',
+      loading: 'Opening file…',
       pageLbl: 'Page',
       invalidPdf: 'This PDF is encrypted or invalid.',
       shareOnlyAndroid: 'Share sheet is available in the Android app',
@@ -623,7 +623,7 @@
         <span class="m-recent-chev">›</span>`;
       card.querySelector('.m-recent-name').textContent = it.name || 'Document.pdf';
       card.addEventListener('click', () => {
-        setDrawerOpen(false);
+        showOpeningCanvas(it.name || 'Document.pdf');
         if (root.FastPlanAndroid && typeof root.FastPlanAndroid.openRecentPdf === 'function') {
           root.FastPlanAndroid.openRecentPdf(it.uri || '');
         }
@@ -690,9 +690,20 @@
     updateScrollbar();
   }
 
+  function showOpeningCanvas(fileName) {
+    setDrawerOpen(false);
+    $('mHome').classList.add('hidden');
+    $('mTopBar').classList.remove('hidden');
+    $('mTopBar').classList.remove('immersive-hide');
+    if (fileName) $('mDocTitle').textContent = fileName;
+    setBusy(true, tr('loading'));
+  }
+
   // --- PDF Open & Page Loading ---
   async function openPdfBytes(name, uint8Bytes, androidPdfId) {
-    setBusy(true, tr('loading'));
+    showOpeningCanvas(name || 'Document.pdf');
+    // Yield 1 frame so the viewer canvas + "Opening file…" spinner paint immediately before heavy parsing!
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     try {
       const next = {
         androidPdfId: androidPdfId || null,
@@ -721,6 +732,7 @@
       }
       if (!next.vecDoc && !next.rasDoc) {
         setBusy(false);
+        syncUi();
         showToast(tr('invalidPdf'));
         return;
       }
@@ -732,6 +744,7 @@
       setBusy(false);
     } catch (err) {
       setBusy(false);
+      syncUi();
       showToast(`${tr('errPrefix')}${err && err.message ? err.message : err}`);
     }
   }
@@ -899,7 +912,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.3').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.4').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -927,7 +940,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.3', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.4', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -1102,15 +1115,22 @@
   }
 
   // --- Android Native Bridge Callbacks ---
+  root.__fpCancelOpening = function () {
+    setBusy(false);
+    syncUi();
+  };
+
   root.__fpOpenAndroidPdf = async function (pdfId, fileName) {
     const p = (async () => {
       try {
+        if (splashDone) showOpeningCanvas(fileName || 'Document.pdf');
         const resp = await fetch(`/pdf/${encodeURIComponent(String(pdfId))}`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const buf = new Uint8Array(await resp.arrayBuffer());
         await openPdfBytes(fileName || 'Document.pdf', buf, String(pdfId));
       } catch (err) {
         setBusy(false);
+        syncUi();
         showToast(`${tr('openErr')}${err && err.message ? err.message : err}`);
       } finally {
         incomingPdfPromise = null;

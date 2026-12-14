@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=7");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=8");
     }
 
     @Override
@@ -463,6 +463,7 @@ public class MainActivity extends Activity {
                     }
                 }
 
+                if (webView != null) webView.evaluateJavascript("window.__fpCancelOpening && window.__fpCancelOpening();", null);
                 Toast.makeText(MainActivity.this, "यह फ़ाइल हटाई या बदली जा चुकी है — कृपया दोबारा चुनें", Toast.LENGTH_SHORT).show();
                 pickPdf();
             });
@@ -497,7 +498,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception ex) {
-                return "1.1.3";
+                return "1.1.4";
             }
         }
 
