@@ -32,7 +32,7 @@
       <div class="page-nav">
         <button id="btnPrevPage" class="tb-btn icon-only" title="Previous Page (PgUp)">←</button>
         <button id="btnNextPage" class="tb-btn icon-only" title="Next Page (PgDn)">→</button>
-        <input id="pageInput" class="page-input" type="number" min="1" value="1" />
+        <input id="pageInput" class="page-input" type="text" inputmode="numeric" value="1" title="पेज नंबर लिखकर Enter दबाएँ" />
         <span id="pageTotal" class="page-total">/ 0</span>
       </div>
 
@@ -109,6 +109,14 @@
       <!-- High-Speed Main Viewport Stage -->
       <div id="stageWrap" class="stage-wrap">
         <canvas id="mainCanvas"></canvas>
+
+        <!-- Right-Side Main Page Scrollbar (1..N Pages, e.g. 926+ Pages) -->
+        <div id="stageScrollbar" class="stage-scrollbar hidden" title="पेज स्क्रॉल करें">
+          <div id="stageScrollTrack" class="stage-scroll-track">
+            <div id="stageScrollThumb" class="stage-scroll-thumb"></div>
+          </div>
+          <div id="stageScrollTip" class="stage-scroll-tip hidden">Page 1 / 1</div>
+        </div>
 
         <!-- Search Results Dropdown -->
         <div id="searchPop" class="search-pop hidden"></div>

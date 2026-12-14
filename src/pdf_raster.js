@@ -64,7 +64,7 @@
       }
     } catch (_) {}
 
-    return { page, pageW, pageH, baseScale, canvas, texts, hdPatch: null, _activeRenderTask: null };
+    return { page, pageIndex: pageIndex || 0, pageW, pageH, baseScale, canvas, texts, hdPatch: null, _activeRenderTask: null };
   }
 
   /**

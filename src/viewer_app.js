@@ -39,6 +39,9 @@
   let viewW = 900, viewH = 600, dpr = 1;
   let dragging = false, dragStart = null, dragViewStart = null;
   let mmDragging = false;
+  let sbDragging = false, sbDragPageIdx = 0, sbDragTimer = 0;
+  let thumbScrollTimer = 0, suppressThumbScrollUntil = 0;
+  let thumbListMeta = { tabId: null, pageCount: 0, cards: [] };
   let mouseWorld = null;
   let toastTimer = 0;
 
@@ -121,14 +124,36 @@
     return { x: (sx - v.x) / z, y: (sy - v.y) / z };
   }
 
+  function effStageW(tab) {
+    return (tab && tab.pageCount > 1) ? Math.max(100, viewW - 15) : viewW;
+  }
+
   function fitPage(tab) {
     if (!tab) return;
     const d = pageDims(tab);
+    const ew = effStageW(tab);
     const pad = 22;
-    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min((viewW - pad * 2) / Math.max(10, d.w), (viewH - pad * 2) / Math.max(10, d.h))));
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min((ew - pad * 2) / Math.max(10, d.w), (viewH - pad * 2) / Math.max(10, d.h))));
     tab.view.zoom = z;
-    tab.view.x = (viewW - d.w * z) * 0.5;
+    tab.view.x = (ew - d.w * z) * 0.5;
     tab.view.y = (viewH - d.h * z) * 0.5;
+    updateZoomReadout();
+    scheduleRender();
+    scheduleHdPatch();
+  }
+
+  function centerLockPage(tab, preserveZoom) {
+    if (!tab) return;
+    if (!preserveZoom || !Number.isFinite(tab.view.zoom) || tab.view.zoom <= 0) {
+      fitPage(tab);
+      return;
+    }
+    const d = pageDims(tab);
+    const ew = effStageW(tab);
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, tab.view.zoom));
+    tab.view.zoom = z;
+    tab.view.x = (ew - d.w * z) * 0.5;
+    tab.view.y = (d.h * z <= viewH - 24) ? (viewH - d.h * z) * 0.5 : 14;
     updateZoomReadout();
     scheduleRender();
     scheduleHdPatch();
@@ -137,10 +162,11 @@
   function fitWidth(tab) {
     if (!tab) return;
     const d = pageDims(tab);
+    const ew = effStageW(tab);
     const pad = 24;
-    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, (viewW - pad * 2) / Math.max(10, d.w)));
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, (ew - pad * 2) / Math.max(10, d.w)));
     tab.view.zoom = z;
-    tab.view.x = (viewW - d.w * z) * 0.5;
+    tab.view.x = (ew - d.w * z) * 0.5;
     tab.view.y = 16;
     updateZoomReadout();
     scheduleRender();
@@ -754,20 +780,31 @@
     }
   }
 
-  async function loadTabPage(tab, pageIdx, autoPickMode) {
+  async function loadTabPage(tab, pageIdx, autoPickMode, opts) {
     if (!tab) return;
-    const pIdx = Math.max(0, Math.min((tab.pageCount || 1) - 1, pageIdx));
+    const o = opts || {};
+    const pIdx = Math.max(0, Math.min((tab.pageCount || 1) - 1, Number(pageIdx) || 0));
+    const mySeq = (tab._loadSeq || 0) + 1;
+    tab._loadSeq = mySeq;
     tab.pageIndex = pIdx;
     tab.searchMatches = [];
     tab.searchIdx = 0;
     tab.measurePts = [];
+    // Clear stale page objects so Vector <-> Raster switch can NEVER display an older page!
+    tab.vecPage = null;
+    tab.rasPage = null;
     tab._vecCache = null;
     tab._mmCache = null;
 
-    setBusy(true, `पेज ${pIdx + 1}/${tab.pageCount} तैयार हो रहा है…`);
+    if (!o.quietBusy) setBusy(true, `पेज ${pIdx + 1}/${tab.pageCount} तैयार हो रहा है…`);
+    updateStageScrollbar(tab, pIdx);
+    $('pageInput').value = pIdx + 1;
+
     let vecOk = false;
-    if (tab.vecDoc && VectorEngine) {
+    const needVector = Boolean(autoPickMode || tab.mode === 'vector');
+    if (needVector && tab.vecDoc && VectorEngine) {
       const vp = await VectorEngine.buildVectorPage(tab.vecDoc, pIdx);
+      if (tab._loadSeq !== mySeq) return;
       if (vp && vp.ok) {
         tab.vecPage = vp;
         tab.hiddenLayers = new Set();
@@ -785,10 +822,13 @@
     if (tab.mode === 'raster' && RasterEngine) {
       if (!tab.rasDoc) {
         try { tab.rasDoc = await RasterEngine.openDocument(tab.bytes); } catch (_) {}
+        if (tab._loadSeq !== mySeq) return;
       }
       if (tab.rasDoc) {
         if (tab.rasDoc.numPages) tab.pageCount = Math.max(tab.pageCount, tab.rasDoc.numPages);
-        tab.rasPage = await RasterEngine.renderBasePage(tab.rasDoc, pIdx);
+        const rp = await RasterEngine.renderBasePage(tab.rasDoc, pIdx);
+        if (tab._loadSeq !== mySeq) return;
+        tab.rasPage = rp;
       } else if (tab.vecPage) {
         tab.mode = 'vector';
         rebuildVectorSheetCache(tab);
@@ -797,51 +837,172 @@
       rebuildVectorSheetCache(tab);
     }
 
+    if (tab._loadSeq !== mySeq) return;
+    cacheCurrentThumb(tab);
     resizeCanvas(false);
-    fitPage(tab);
-    renderSidebar();
+    if (o.preserveZoom) centerLockPage(tab, true);
+    else fitPage(tab);
+
+    if (state.activePanel === 'thumbs' && state.sidebarOpen && thumbListMeta.tabId === tab.id && thumbListMeta.pageCount === tab.pageCount) {
+      syncActiveThumbCard(tab, !o.fromThumbScroll);
+    } else {
+      renderSidebar(!o.fromThumbScroll);
+    }
     updateToolbarState();
     setBusy(false);
-    const vp = tab.vecPage;
-    if (tab.mode === 'vector' && vp) {
-      showToast(`⚡ Vector CAD (60 FPS): ${vp.lines.length.toLocaleString()} लाइनें, ${vp.texts.length.toLocaleString()} टेक्स्ट (${vp.parseMs} ms)`);
-    } else {
-      showToast(`🖼️ HD Raster मोड (पेज ${pIdx + 1}/${tab.pageCount})`);
+
+    if (autoPickMode) {
+      const vp = tab.vecPage;
+      if (tab.mode === 'vector' && vp) {
+        showToast(`⚡ Vector CAD (60 FPS): ${vp.lines.length.toLocaleString()} लाइनें, ${vp.texts.length.toLocaleString()} टेक्स्ट (${vp.parseMs} ms)`);
+      } else {
+        showToast(`🖼️ HD Raster मोड (पेज ${pIdx + 1}/${tab.pageCount})`);
+      }
     }
   }
 
   async function switchMode(newMode) {
     const tab = activeTab();
     if (!tab || tab.mode === newMode) return;
-    if (newMode === 'vector' && !tab.vecPage && tab.vecDoc) {
-      setBusy(true, 'Vector CAD लोड हो रहा है…');
-      tab.vecPage = await VectorEngine.buildVectorPage(tab.vecDoc, tab.pageIndex);
+    const pIdx = tab.pageIndex || 0;
+    const mySeq = (tab._loadSeq || 0) + 1;
+    tab._loadSeq = mySeq;
+
+    if (newMode === 'vector' && (!tab.vecPage || tab.vecPage.pageIndex !== pIdx) && tab.vecDoc) {
+      setBusy(true, `Vector CAD (पेज ${pIdx + 1}) लोड हो रहा है…`);
+      const vp = await VectorEngine.buildVectorPage(tab.vecDoc, pIdx);
+      if (tab._loadSeq !== mySeq) return;
+      tab.vecPage = vp;
+      tab._vecCache = null;
+      if (vp && vp.ok) {
+        tab.hiddenLayers = new Set();
+        vp.layers.forEach((ly) => { if (!ly.visible) tab.hiddenLayers.add(ly.name); });
+      }
       setBusy(false);
     }
-    if (newMode === 'raster' && !tab.rasPage && RasterEngine) {
-      setBusy(true, 'HD Raster रेंडर हो रहा है…');
+    if (newMode === 'raster' && (!tab.rasPage || tab.rasPage.pageIndex !== pIdx) && RasterEngine) {
+      setBusy(true, `HD Raster (पेज ${pIdx + 1}) रेंडर हो रहा है…`);
       if (!tab.rasDoc) {
         try { tab.rasDoc = await RasterEngine.openDocument(tab.bytes); } catch (_) {}
+        if (tab._loadSeq !== mySeq) return;
       }
-      if (tab.rasDoc) tab.rasPage = await RasterEngine.renderBasePage(tab.rasDoc, tab.pageIndex);
+      if (tab.rasDoc) {
+        const rp = await RasterEngine.renderBasePage(tab.rasDoc, pIdx);
+        if (tab._loadSeq !== mySeq) return;
+        tab.rasPage = rp;
+      }
       setBusy(false);
     }
+    if (tab._loadSeq !== mySeq) return;
     if (newMode === 'vector' && (!tab.vecPage || !tab.vecPage.ok)) { showToast('इस पेज में वेक्टर डेटा उपलब्ध नहीं है'); return; }
     if (newMode === 'raster' && !tab.rasPage) { showToast('HD Raster इंजन उपलब्ध नहीं है'); return; }
+
     tab.mode = newMode;
     tab._mmCache = null;
     if (newMode === 'vector' && tab.vecPage && (!tab._vecCache || tab._vecCacheTheme !== state.paperTheme)) {
       rebuildVectorSheetCache(tab);
     }
+    cacheCurrentThumb(tab);
     updateToolbarState();
     renderTabs();
-    renderSidebar();
-    scheduleRender();
-    scheduleHdPatch();
+    if (state.activePanel === 'thumbs' && state.sidebarOpen && thumbListMeta.tabId === tab.id && thumbListMeta.pageCount === tab.pageCount) {
+      syncActiveThumbCard(tab, false);
+    } else {
+      renderSidebar(false);
+    }
+    centerLockPage(tab, true);
+  }
+
+  function cacheCurrentThumb(tab) {
+    if (!tab) return;
+    const src = (tab.mode === 'raster' && tab.rasPage && tab.rasPage.canvas)
+      ? tab.rasPage.canvas
+      : ((tab.mode === 'vector' && tab._vecCache) ? tab._vecCache : null);
+    if (!src) return;
+    if (!tab._thumbBitmaps) tab._thumbBitmaps = new Map();
+    const cv = document.createElement('canvas');
+    cv.width = 132;
+    cv.height = 156;
+    const c = cv.getContext('2d');
+    c.fillStyle = state.paperTheme === 'cad-dark' ? '#161b22' : '#ffffff';
+    c.fillRect(0, 0, cv.width, cv.height);
+    const sc = Math.min(128 / Math.max(1, src.width), 152 / Math.max(1, src.height));
+    const dw = src.width * sc, dh = src.height * sc;
+    const ox = (cv.width - dw) * 0.5, oy = (cv.height - dh) * 0.5;
+    c.save();
+    if (tab.mode === 'raster' && state.paperTheme === 'cad-dark') c.filter = RASTER_DARK_FILTER;
+    c.drawImage(src, ox, oy, dw, dh);
+    c.restore();
+    tab._thumbBitmaps.set(tab.pageIndex, { canvas: cv, theme: state.paperTheme, mode: tab.mode });
+    if (tab._thumbBitmaps.size > 60) {
+      const oldest = tab._thumbBitmaps.keys().next().value;
+      tab._thumbBitmaps.delete(oldest);
+    }
+  }
+
+  function drawThumbCardCanvas(card, idx, tab) {
+    if (!card) return;
+    const cv = card.querySelector('canvas');
+    if (!cv) return;
+    const c = cv.getContext('2d');
+    const cached = tab && tab._thumbBitmaps && tab._thumbBitmaps.get(idx);
+    if (cached && cached.canvas && cached.theme === state.paperTheme) {
+      c.clearRect(0, 0, cv.width, cv.height);
+      c.drawImage(cached.canvas, 0, 0, cv.width, cv.height);
+    } else {
+      c.fillStyle = state.paperTheme === 'cad-dark' ? '#1e2430' : '#e5e7eb';
+      c.fillRect(0, 0, cv.width, cv.height);
+      c.fillStyle = state.paperTheme === 'cad-dark' ? '#94a3b8' : '#64748b';
+      c.font = 'bold 14px Segoe UI';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(`Page ${idx + 1}`, cv.width * 0.5, cv.height * 0.5);
+    }
+  }
+
+  function syncActiveThumbCard(tab, scrollIntoCenter) {
+    if (!tab || thumbListMeta.tabId !== tab.id || !thumbListMeta.cards.length) return;
+    const cards = thumbListMeta.cards;
+    for (let i = 0; i < cards.length; i++) {
+      const isAct = i === tab.pageIndex;
+      cards[i].classList.toggle('active', isAct);
+    }
+    const activeCard = cards[tab.pageIndex];
+    if (activeCard) {
+      drawThumbCardCanvas(activeCard, tab.pageIndex, tab);
+      if (scrollIntoCenter) {
+        const sbBody = $('sbBody');
+        if (sbBody) {
+          suppressThumbScrollUntil = Date.now() + 80;
+          const targetTop = activeCard.offsetTop - (sbBody.clientHeight - activeCard.offsetHeight) * 0.5;
+          sbBody.scrollTop = Math.max(0, targetTop);
+        }
+      }
+    }
+  }
+
+  function updateStageScrollbar(tab, overrideIdx) {
+    const bar = $('stageScrollbar');
+    const track = $('stageScrollTrack');
+    const thumb = $('stageScrollThumb');
+    if (!bar || !track || !thumb) return;
+    if (!tab || (tab.pageCount || 1) <= 1) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    const n = tab.pageCount;
+    const idx = Math.max(0, Math.min(n - 1, overrideIdx !== undefined ? overrideIdx : (tab.pageIndex || 0)));
+    const trackH = Math.max(60, track.clientHeight || (viewH - 8));
+    const thumbH = Math.max(28, Math.min(90, Math.round(trackH / Math.max(1, n * 0.12))));
+    const ratio = n > 1 ? (idx / (n - 1)) : 0;
+    const topPx = Math.round(ratio * Math.max(0, trackH - thumbH));
+    thumb.style.height = `${thumbH}px`;
+    thumb.style.top = `${topPx}px`;
   }
 
   // --- Left Sidebar (PDF24 Style: Thumbnails / Layers / Info / Settings + Placeholders) ---
-  function renderSidebar() {
+  function renderSidebar(scrollThumbToActive = true) {
     const sb = $('leftSidebar');
     sb.classList.toggle('hidden', !state.sidebarOpen);
     document.querySelectorAll('.rail-btn').forEach((b) => b.classList.toggle('active', state.sidebarOpen && b.dataset.panel === state.activePanel));
@@ -849,59 +1010,55 @@
     if (!state.sidebarOpen) return;
 
     const titleEl = $('sbTitle'), toolsEl = $('sbTools'), bodyEl = $('sbBody');
-    toolsEl.innerHTML = '';
-    bodyEl.innerHTML = '';
     const tab = activeTab();
 
     if (state.activePanel === 'thumbs') {
       titleEl.textContent = state.lang === 'hi' ? 'पेज थंबनेल (Pages)' : 'Page Thumbnails';
       toolsEl.innerHTML = `<button class="sb-mini-btn" data-ph="Add Page" title="Add Page (Placeholder)">＋</button><button class="sb-mini-btn" data-ph="Delete Page" title="Delete Page (Placeholder)">🗑</button>`;
-      if (!tab) { bodyEl.innerHTML = `<div class="sb-placeholder">कोई PDF खुली नहीं है</div>`; return; }
-      const showN = Math.min(tab.pageCount, 40);
-      for (let i = 0; i < showN; i++) {
+      if (!tab) {
+        thumbListMeta = { tabId: null, pageCount: 0, cards: [] };
+        bodyEl.innerHTML = `<div class="sb-placeholder">कोई PDF खुली नहीं है</div>`;
+        return;
+      }
+      if (tab.mode === 'vector' && tab.vecPage && (!tab._vecCache || tab._vecCacheTheme !== state.paperTheme)) {
+        rebuildVectorSheetCache(tab);
+      }
+      cacheCurrentThumb(tab);
+
+      // Build ALL page cards (926+, 5000+ pages!) cleanly using a fast DocumentFragment
+      const frag = document.createDocumentFragment();
+      const cards = new Array(tab.pageCount);
+      for (let i = 0; i < tab.pageCount; i++) {
         const card = document.createElement('div');
         card.className = `thumb-card${i === tab.pageIndex ? ' active' : ''}`;
+        card.dataset.page = String(i);
         const cv = document.createElement('canvas');
-        cv.width = 136; cv.height = 160;
-        const c = cv.getContext('2d');
-        c.fillStyle = '#ffffff'; c.fillRect(0, 0, cv.width, cv.height);
-        if (i === tab.pageIndex) {
-          if (tab.mode === 'vector' && tab.vecPage && (!tab._vecCache || tab._vecCacheTheme !== state.paperTheme)) {
-            rebuildVectorSheetCache(tab);
-          }
-          const src = (tab.mode === 'raster' && tab.rasPage && tab.rasPage.canvas) ? tab.rasPage.canvas : tab._vecCache;
-          if (src) {
-            const sc = Math.min(132 / src.width, 156 / src.height);
-            const dw = src.width * sc, dh = src.height * sc;
-            cv.width = Math.max(60, Math.round(dw + 4));
-            cv.height = Math.max(60, Math.round(dh + 4));
-            c.fillStyle = state.paperTheme === 'cad-dark' ? '#161b22' : '#ffffff';
-            c.fillRect(0, 0, cv.width, cv.height);
-            c.save();
-            if (tab.mode === 'raster' && state.paperTheme === 'cad-dark') c.filter = RASTER_DARK_FILTER;
-            c.drawImage(src, 2, 2, dw, dh);
-            c.restore();
-          }
-        } else {
-          c.fillStyle = '#e5e7eb'; c.fillRect(0, 0, cv.width, cv.height);
-          c.fillStyle = '#64748b'; c.font = 'bold 14px Segoe UI'; c.textAlign = 'center'; c.textBaseline = 'middle';
-          c.fillText(`Page ${i + 1}`, cv.width / 2, cv.height / 2);
-        }
+        cv.width = 132;
+        cv.height = 156;
         const lbl = document.createElement('div');
         lbl.className = 'thumb-lbl';
         lbl.textContent = `[${i + 1}] ${tab.pageCount === 1 ? 'Model' : `Page ${i + 1}`}`;
         card.appendChild(cv);
         card.appendChild(lbl);
-        card.addEventListener('click', () => { if (i !== tab.pageIndex) loadTabPage(tab, i, false); });
-        bodyEl.appendChild(card);
+        drawThumbCardCanvas(card, i, tab);
+        card.addEventListener('click', () => {
+          if (i !== tab.pageIndex) loadTabPage(tab, i, false, { preserveZoom: true });
+        });
+        cards[i] = card;
+        frag.appendChild(card);
       }
-      if (tab.pageCount > showN) {
-        const more = document.createElement('div');
-        more.className = 'sb-placeholder';
-        more.textContent = `+ ${tab.pageCount - showN} और पेज (ऊपर पेज नंबर लिखकर जाएँ)`;
-        bodyEl.appendChild(more);
-      }
-    } else if (state.activePanel === 'layers') {
+      bodyEl.innerHTML = '';
+      bodyEl.appendChild(frag);
+      thumbListMeta = { tabId: tab.id, pageCount: tab.pageCount, cards };
+      if (scrollThumbToActive) syncActiveThumbCard(tab, true);
+      return;
+    }
+
+    thumbListMeta = { tabId: null, pageCount: 0, cards: [] };
+    toolsEl.innerHTML = '';
+    bodyEl.innerHTML = '';
+
+    if (state.activePanel === 'layers') {
       titleEl.textContent = state.lang === 'hi' ? 'लेयर्स (OCG / Color)' : 'Layers (OCG / Color)';
       toolsEl.innerHTML = `<button id="sbLayAll" class="sb-mini-btn">सब ON</button><button id="sbLayNone" class="sb-mini-btn">OFF</button>`;
       if (!tab || !tab.vecPage || !tab.vecPage.layers.length) {
@@ -991,7 +1148,7 @@
     if (idx < 0) return;
     state.tabs.splice(idx, 1);
     if (state.activeTabId === id) state.activeTabId = state.tabs.length ? state.tabs[Math.max(0, idx - 1)].id : null;
-    if (!state.activeTabId) { $('emptyDrop').classList.remove('hidden'); $('minimapBox').classList.add('hidden'); }
+    if (!state.activeTabId) { $('emptyDrop').classList.remove('hidden'); $('minimapBox').classList.add('hidden'); $('stageScrollbar').classList.add('hidden'); }
     renderTabs(); renderSidebar(); updateToolbarState(); scheduleRender(); ensurePulseLoop();
   }
 
@@ -1045,6 +1202,7 @@
     $('btnPaperTheme').classList.toggle('active', state.paperTheme === 'cad-dark');
     $('measureBar').classList.toggle('hidden', !state.measureActive);
     updateZoomReadout();
+    updateStageScrollbar(tab);
 
     if (!tab) {
       $('statusLeft').textContent = 'तैयार — कोई भी बड़ी AutoCAD या स्कैन PDF खोलें (Ctrl+O)';
@@ -1125,7 +1283,7 @@
       canvas.style.width = viewW + 'px';
       canvas.style.height = viewH + 'px';
     }
-    if (doRender) scheduleRender();
+    if (doRender) { updateStageScrollbar(activeTab()); scheduleRender(); }
   }
 
   function handleFileList(files) {
@@ -1181,9 +1339,99 @@
     stageWrap.addEventListener('drop', (e) => { e.preventDefault(); $('dragOverlay').classList.add('hidden'); handleFileList(e.dataTransfer && e.dataTransfer.files); });
 
     // Page & Zoom
-    $('btnPrevPage').addEventListener('click', () => { const t = activeTab(); if (t && t.pageIndex > 0) loadTabPage(t, t.pageIndex - 1, false); });
-    $('btnNextPage').addEventListener('click', () => { const t = activeTab(); if (t && t.pageIndex < t.pageCount - 1) loadTabPage(t, t.pageIndex + 1, false); });
-    $('pageInput').addEventListener('change', (e) => { const t = activeTab(); if (t) loadTabPage(t, Math.max(0, (parseInt(e.target.value, 10) || 1) - 1), false); });
+    const jumpFromPageInput = () => {
+      const t = activeTab();
+      if (!t) return;
+      const raw = String($('pageInput').value || '').replace(/[^\d]/g, '');
+      const num = parseInt(raw, 10);
+      if (!Number.isFinite(num)) { $('pageInput').value = t.pageIndex + 1; return; }
+      const targetIdx = Math.max(0, Math.min((t.pageCount || 1) - 1, num - 1));
+      $('pageInput').value = targetIdx + 1;
+      if (targetIdx !== t.pageIndex) {
+        loadTabPage(t, targetIdx, false, { preserveZoom: true });
+      }
+    };
+    $('btnPrevPage').addEventListener('click', () => { const t = activeTab(); if (t && t.pageIndex > 0) loadTabPage(t, t.pageIndex - 1, false, { preserveZoom: true }); });
+    $('btnNextPage').addEventListener('click', () => { const t = activeTab(); if (t && t.pageIndex < t.pageCount - 1) loadTabPage(t, t.pageIndex + 1, false, { preserveZoom: true }); });
+    $('pageInput').addEventListener('focus', (e) => { e.target.select(); });
+    $('pageInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); jumpFromPageInput(); e.target.blur(); }
+      else if (e.key === 'Escape') { const t = activeTab(); $('pageInput').value = t ? (t.pageIndex + 1) : 1; e.target.blur(); }
+    });
+    $('pageInput').addEventListener('change', jumpFromPageInput);
+
+    // Left Thumbnail Panel Scroll -> Auto Center-Lock Sync to Main Stage!
+    $('sbBody').addEventListener('scroll', () => {
+      if (state.activePanel !== 'thumbs' || Date.now() < suppressThumbScrollUntil) return;
+      const t = activeTab();
+      if (!t || t.pageCount <= 1 || thumbListMeta.tabId !== t.id || !thumbListMeta.cards.length) return;
+      const sbBody = $('sbBody');
+      const midY = sbBody.scrollTop + sbBody.clientHeight * 0.5;
+      const cards = thumbListMeta.cards;
+      // Fast O(1) estimate using uniform card step (~192px) refined by exact card bounds
+      const step = cards.length > 1 ? Math.max(100, (cards[cards.length - 1].offsetTop - cards[0].offsetTop) / (cards.length - 1)) : 192;
+      let idx = Math.max(0, Math.min(cards.length - 1, Math.round((midY - cards[0].offsetTop - 92) / step)));
+      while (idx > 0 && cards[idx].offsetTop > midY) idx--;
+      while (idx < cards.length - 1 && (cards[idx].offsetTop + cards[idx].offsetHeight) < midY) idx++;
+
+      // Immediate live visual feedback in thumbnail panel + top input + right scrollbar
+      for (let i = Math.max(0, idx - 8); i <= Math.min(cards.length - 1, idx + 8); i++) {
+        cards[i].classList.toggle('active', i === idx);
+      }
+      if (t.pageIndex !== idx && cards[t.pageIndex]) cards[t.pageIndex].classList.remove('active');
+      $('pageInput').value = idx + 1;
+      updateStageScrollbar(t, idx);
+
+      clearTimeout(thumbScrollTimer);
+      thumbScrollTimer = setTimeout(() => {
+        const cur = activeTab();
+        if (!cur || cur.id !== t.id || cur.pageIndex === idx) return;
+        loadTabPage(cur, idx, false, { preserveZoom: true, fromThumbScroll: true, quietBusy: true });
+      }, 130);
+    }, { passive: true });
+
+    // Right-Side Main Page Scrollbar (Drag Thumb + Click Track + Wheel Step)
+    const sbTrack = $('stageScrollTrack');
+    const sbThumb = $('stageScrollThumb');
+    const sbTip = $('stageScrollTip');
+    const pageIdxFromScrollClientY = (clientY, tab) => {
+      const rect = sbTrack.getBoundingClientRect();
+      const thumbH = sbThumb.offsetHeight || 36;
+      const span = Math.max(1, rect.height - thumbH);
+      const frac = Math.max(0, Math.min(1, (clientY - rect.top - thumbH * 0.5) / span));
+      return Math.round(frac * Math.max(0, (tab.pageCount || 1) - 1));
+    };
+    const showScrollTip = (tab, idx) => {
+      if (!sbTip || !tab) return;
+      sbTip.textContent = `Page ${idx + 1} / ${tab.pageCount}`;
+      const topPx = parseFloat(sbThumb.style.top) || 0;
+      sbTip.style.top = `${Math.max(4, Math.min((sbTrack.clientHeight || 300) - 28, topPx))}px`;
+      sbTip.classList.remove('hidden');
+    };
+    sbTrack.addEventListener('mousedown', (e) => {
+      const t = activeTab();
+      if (!t || t.pageCount <= 1) return;
+      e.preventDefault();
+      sbDragging = true;
+      sbThumb.classList.add('dragging');
+      sbDragPageIdx = pageIdxFromScrollClientY(e.clientY, t);
+      updateStageScrollbar(t, sbDragPageIdx);
+      showScrollTip(t, sbDragPageIdx);
+      $('pageInput').value = sbDragPageIdx + 1;
+      if (thumbListMeta.tabId === t.id && thumbListMeta.cards[sbDragPageIdx]) {
+        const sbBody = $('sbBody');
+        const c = thumbListMeta.cards[sbDragPageIdx];
+        suppressThumbScrollUntil = Date.now() + 80;
+        sbBody.scrollTop = Math.max(0, c.offsetTop - (sbBody.clientHeight - c.offsetHeight) * 0.5);
+      }
+    });
+    $('stageScrollbar').addEventListener('wheel', (e) => {
+      const t = activeTab();
+      if (!t || t.pageCount <= 1) return;
+      e.preventDefault();
+      const next = Math.max(0, Math.min(t.pageCount - 1, t.pageIndex + (e.deltaY > 0 ? 1 : -1)));
+      if (next !== t.pageIndex) loadTabPage(t, next, false, { preserveZoom: true, quietBusy: true });
+    }, { passive: false });
     $('btnZoomIn').addEventListener('click', () => zoomAt(viewW * 0.5, viewH * 0.5, 1.35));
     $('btnZoomOut').addEventListener('click', () => zoomAt(viewW * 0.5, viewH * 0.5, 1 / 1.35));
     $('btnFitPage').addEventListener('click', () => fitPage(activeTab()));
@@ -1279,6 +1527,26 @@
 
     root.addEventListener('mousemove', (e) => {
       const tab = activeTab(); if (!tab) return;
+      if (sbDragging) {
+        sbDragPageIdx = pageIdxFromScrollClientY(e.clientY, tab);
+        updateStageScrollbar(tab, sbDragPageIdx);
+        showScrollTip(tab, sbDragPageIdx);
+        $('pageInput').value = sbDragPageIdx + 1;
+        if (thumbListMeta.tabId === tab.id && thumbListMeta.cards[sbDragPageIdx]) {
+          const sbBody = $('sbBody');
+          const c = thumbListMeta.cards[sbDragPageIdx];
+          suppressThumbScrollUntil = Date.now() + 80;
+          sbBody.scrollTop = Math.max(0, c.offsetTop - (sbBody.clientHeight - c.offsetHeight) * 0.5);
+        }
+        clearTimeout(sbDragTimer);
+        sbDragTimer = setTimeout(() => {
+          const cur = activeTab();
+          if (cur && cur.id === tab.id && cur.pageIndex !== sbDragPageIdx) {
+            loadTabPage(cur, sbDragPageIdx, false, { preserveZoom: true, quietBusy: true });
+          }
+        }, 120);
+        return;
+      }
       if (dragging && dragStart && dragViewStart) {
         tab.view.x = dragViewStart.x + (e.clientX - dragStart.x);
         tab.view.y = dragViewStart.y + (e.clientY - dragStart.y);
@@ -1293,6 +1561,16 @@
     });
 
     root.addEventListener('mouseup', () => {
+      if (sbDragging) {
+        sbDragging = false;
+        clearTimeout(sbDragTimer);
+        sbThumb.classList.remove('dragging');
+        sbTip.classList.add('hidden');
+        const t = activeTab();
+        if (t && t.pageIndex !== sbDragPageIdx) {
+          loadTabPage(t, sbDragPageIdx, false, { preserveZoom: true });
+        }
+      }
       if (dragging) { dragging = false; canvas.classList.remove('dragging'); scheduleRender(); scheduleHdPatch(); }
       if (mmDragging) { mmDragging = false; scheduleHdPatch(); }
     });
@@ -1322,8 +1600,8 @@
       else if (e.key.toLowerCase() === 'm') { state.showMinimap = !state.showMinimap; updateToolbarState(); scheduleRender(); }
       else if (e.key.toLowerCase() === 'l') { state.activePanel = 'layers'; state.sidebarOpen = true; renderSidebar(); setTimeout(() => resizeCanvas(true), 20); }
       else if (e.key.toLowerCase() === 'r' && t) { t.userRot = ((t.userRot || 0) + 90) % 360; t._mmCache = null; fitPage(t); }
-      else if (e.key === 'PageDown' && t && t.pageIndex < t.pageCount - 1) loadTabPage(t, t.pageIndex + 1, false);
-      else if (e.key === 'PageUp' && t && t.pageIndex > 0) loadTabPage(t, t.pageIndex - 1, false);
+      else if (e.key === 'PageDown' && t && t.pageIndex < t.pageCount - 1) loadTabPage(t, t.pageIndex + 1, false, { preserveZoom: true });
+      else if (e.key === 'PageUp' && t && t.pageIndex > 0) loadTabPage(t, t.pageIndex - 1, false, { preserveZoom: true });
       else if (e.key === 'Escape') {
         const zm = $('zoomMenu');
         if (zm && !zm.classList.contains('hidden')) { closeZoomMenu(); return; }
