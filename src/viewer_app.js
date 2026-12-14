@@ -1641,10 +1641,10 @@
       catch (err) { updDialog(null, { status: `पेज नहीं खुल सका: ${err}`, err: true, goLabel: 'डाउनलोड पेज खोलें' }); }
       return;
     }
-    updDialog(null, { busy: true, status: 'अपडेट डाउनलोड हो रहा है… (फ़ाइल की जाँच के बाद इंस्टॉलर खुलेगा और यह ऐप बंद हो जाएगा)', goLabel: 'अपडेट करें' });
+    updDialog(null, { busy: true, status: 'अपडेट डाउनलोड हो रहा है… (जाँच के बाद यह ऐप बंद होगी, नया वर्ज़न अपने-आप इंस्टॉल होकर फिर खुलेगा)', goLabel: 'अपडेट करें' });
     try {
       await invoke('download_and_run_update', { url: updPending.url, sha256: updPending.sha256, size: updPending.size });
-      updDialog(null, { status: 'इंस्टॉलर खुल गया है — ऐप बंद हो रहा है…' });
+      updDialog(null, { status: 'अपडेट इंस्टॉल हो रहा है — ऐप अभी बंद होकर नए वर्ज़न में फिर खुलेगी…' });
     } catch (err) {
       updDialog(null, { status: `अपडेट नहीं हो सका: ${err}`, err: true, goLabel: 'फिर कोशिश करें' });
     }
@@ -2457,15 +2457,22 @@
       try { await invoke('show_main_window'); } catch (_) {}
       setTimeout(() => resizeCanvas(true), 120);
       try {
-        const launchPaths = await invoke('get_launch_files');
-        if (Array.isArray(launchPaths) && launchPaths.length) {
-          for (let i = 0; i < launchPaths.length; i++) {
-            const resp = await invoke('read_local_pdf', { path: launchPaths[i] });
+        const openPaths = async (paths) => {
+          if (!Array.isArray(paths)) return;
+          for (let i = 0; i < paths.length; i++) {
+            const resp = await invoke('read_local_pdf', { path: paths[i] });
             if (resp && resp.ok && resp.base64Data) {
               await openPdfBytes(resp.name, base64ToUint8(resp.base64Data));
             }
           }
+        };
+        // Single window: a PDF opened while the app is already running (double-click / Open With)
+        // arrives here and opens as a new tab instead of a second window.
+        const ev = root.__TAURI__ && root.__TAURI__.event;
+        if (ev && typeof ev.listen === 'function') {
+          ev.listen('open-files', (e) => { openPaths(e && e.payload); });
         }
+        await openPaths(await invoke('get_launch_files'));
       } catch (_) {}
     }
   }

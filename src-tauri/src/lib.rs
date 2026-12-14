@@ -1,7 +1,7 @@
 use base64::Engine;
 use serde::Serialize;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, Window};
+use tauri::{AppHandle, Emitter, Manager, Window};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -158,7 +158,11 @@ async fn download_and_run_update(app: AppHandle, url: String, sha256: String, si
     .map_err(|e| e.to_string())?;
     result?;
 
+    // Same switches Tauri's own updater uses: /P = passive (progress bar only, no wizard pages),
+    // /UPDATE = replace the installed version quietly (keeps app data + shortcuts, refuses downgrades),
+    // /R = start the app again when the installer is done.
     std::process::Command::new(&file)
+        .args(["/P", "/UPDATE", "/R"])
         .spawn()
         .map_err(|e| format!("Cannot start installer: {}", e))?;
     // Give the installer a moment, then close so it can replace the program files
@@ -172,6 +176,24 @@ async fn download_and_run_update(app: AppHandle, url: String, sha256: String, si
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Only one FastPlanPDF window: a second launch (double-clicked PDF, Open With, installer
+        // restart) hands its PDF paths to the running window, which opens them as new tabs.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let files: Vec<String> = args
+                .iter()
+                .skip(1)
+                .filter(|a| a.to_lowercase().ends_with(".pdf"))
+                .cloned()
+                .collect();
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+                if !files.is_empty() {
+                    let _ = win.emit("open-files", files);
+                }
+            }
+        }))
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.maximize();

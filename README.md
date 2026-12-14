@@ -22,11 +22,11 @@
   - **📑 AutoCAD OCG Layers** toggle & search (with automatic Virtual Color Layers fallback on layerless CAD PDFs).
   - **📏 2-Point Distance Measure** with automatic PDF `/VP` geospatial scale detection or manual calibration.
   - **Continuous multi-page scrolling** (v1.1.11): pages flow one after another; mouse wheel scrolls multi-page PDFs, Ctrl + wheel zooms (single-page drawings keep wheel = zoom).
-  - **App updates** (v1.1.11): Settings → Check for Updates downloads the new Setup, checks it (SHA-256, size) and runs it; the portable EXE opens the download page.
+  - **App updates** (v1.1.11): Settings → Check for Updates downloads the new Setup, checks it (SHA-256, size) and installs it with only a progress bar, then reopens the app; the portable EXE opens the download page.
 
 ---
 
-## Android App (v1.1.12)
+## Android App (v1.1.13)
 
 A clean phone reader that uses the same Vector + HD Raster engines, fully offline.
 
@@ -45,9 +45,9 @@ A clean phone reader that uses the same Vector + HD Raster engines, fully offlin
 
 Grab the latest lightweight binaries from [**GitHub Releases**](https://github.com/Aurobindoji/FastPlanPDF/releases):
 
-- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.12.apk`
-- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.1.12.exe`
-- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.1.12.exe`
+- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.13.apk`
+- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.1.13.exe`
+- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.1.13.exe`
 
 Already have the Android app? Open **☰ → Check for Updates** to get the newest APK (from v1.1.9 on, the update downloads and installs from inside the app).
 
