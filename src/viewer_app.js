@@ -384,7 +384,7 @@
       ctx.save();
       ctx.translate(v.x, v.y);
       applyRotCanvas(ctx, tab, v.zoom);
-      ctx.imageSmoothingEnabled = v.zoom < 3.5;
+      ctx.imageSmoothingEnabled = true;
       if (isCadDark) ctx.filter = RASTER_DARK_FILTER;
       if (rp.canvas) ctx.drawImage(rp.canvas, 0, 0, rp.pageW, rp.pageH);
       if (rp.hdPatch && rp.hdPatch.canvas) {
@@ -830,6 +830,9 @@
     if (newMode === 'raster' && !tab.rasPage) { showToast('HD Raster इंजन उपलब्ध नहीं है'); return; }
     tab.mode = newMode;
     tab._mmCache = null;
+    if (newMode === 'vector' && tab.vecPage && (!tab._vecCache || tab._vecCacheTheme !== state.paperTheme)) {
+      rebuildVectorSheetCache(tab);
+    }
     updateToolbarState();
     renderTabs();
     renderSidebar();
@@ -863,6 +866,9 @@
         const c = cv.getContext('2d');
         c.fillStyle = '#ffffff'; c.fillRect(0, 0, cv.width, cv.height);
         if (i === tab.pageIndex) {
+          if (tab.mode === 'vector' && tab.vecPage && (!tab._vecCache || tab._vecCacheTheme !== state.paperTheme)) {
+            rebuildVectorSheetCache(tab);
+          }
           const src = (tab.mode === 'raster' && tab.rasPage && tab.rasPage.canvas) ? tab.rasPage.canvas : tab._vecCache;
           if (src) {
             const sc = Math.min(132 / src.width, 156 / src.height);

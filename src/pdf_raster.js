@@ -72,7 +72,7 @@
    */
   async function renderHdViewportPatch(rasterPage, worldRect, screenW, screenH, viewZoom, dpr) {
     if (!rasterPage || !rasterPage.page) return null;
-    const targetScale = Math.min(18.0, viewZoom * Math.min(2, dpr || 1));
+    const targetScale = Math.min(240.0, viewZoom * Math.min(2, dpr || 1));
     if (targetScale <= rasterPage.baseScale * 1.18) return null; // Base canvas is already sharper!
 
     // Cancel any previous in-flight HD render so rapid zoom/pan stays instant
