@@ -46,6 +46,117 @@
   let mouseWorld = null;
   let toastTimer = 0;
 
+  const isAndroidMode = Boolean(
+    (typeof window !== 'undefined' && window.FastPlanAndroid) ||
+    (typeof location !== 'undefined' && /[?&]android=1\b/.test(location.search))
+  );
+  if (isAndroidMode && typeof document !== 'undefined' && document.body) {
+    document.body.classList.add('is-android');
+  }
+
+  let mImmersive = false;
+  let mSearchOpen = false;
+  let mSingleTapTimer = 0;
+
+  function formatBytesShort(sz) {
+    if (!sz || sz <= 0) return 'PDF';
+    if (sz >= 1048576) return `${(sz / 1048576).toFixed(1)} MB`;
+    if (sz >= 1024) return `${Math.round(sz / 1024)} KB`;
+    return `${sz} B`;
+  }
+
+  function renderAndroidRecents() {
+    if (!isAndroidMode) return;
+    const wrap = $('mRecentList');
+    if (!wrap) return;
+    let items = [];
+    try {
+      if (root.FastPlanAndroid && typeof root.FastPlanAndroid.getRecentPdfs === 'function') {
+        items = JSON.parse(root.FastPlanAndroid.getRecentPdfs() || '[]');
+      } else if (root.__demoRecents) {
+        items = root.__demoRecents;
+      }
+    } catch (_) {}
+    if (!Array.isArray(items) || !items.length) {
+      wrap.innerHTML = `
+        <div class="m-empty-home">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="8" y1="13" x2="16" y2="13"/>
+            <line x1="8" y1="17" x2="13" y2="17"/>
+          </svg>
+          <b>अभी कोई हाल की PDF नहीं है</b>
+          <span>नीचे <b>+</b> बटन दबाकर अपने फ़ोन से कोई भी PDF खोलें</span>
+        </div>`;
+      return;
+    }
+    wrap.innerHTML = '';
+    items.forEach((it) => {
+      const card = document.createElement('div');
+      card.className = 'm-recent-item';
+      const dtStr = it.ts ? new Date(it.ts).toLocaleDateString('hi-IN', { day: 'numeric', month: 'short' }) : '';
+      card.innerHTML = `
+        <div class="m-recent-ic">PDF</div>
+        <div class="m-recent-info">
+          <div class="m-recent-name"></div>
+          <div class="m-recent-meta">${formatBytesShort(it.size)}${dtStr ? ' • ' + dtStr : ''}</div>
+        </div>
+        <span class="m-recent-chev">›</span>`;
+      card.querySelector('.m-recent-name').textContent = it.name || 'Document.pdf';
+      card.addEventListener('click', () => {
+        if (root.FastPlanAndroid && typeof root.FastPlanAndroid.openRecentPdf === 'function') {
+          root.FastPlanAndroid.openRecentPdf(it.uri || '');
+        }
+      });
+      wrap.appendChild(card);
+    });
+  }
+
+  function syncAndroidChrome() {
+    if (!isAndroidMode) return;
+    const tab = activeTab();
+    const home = $('mHome');
+    const bar = $('mReaderBar');
+    const pill = $('mPagePill');
+    if (!tab) {
+      if (home) home.classList.remove('hidden');
+      if (bar) bar.classList.add('hidden');
+      if (pill) pill.classList.add('hidden');
+      renderAndroidRecents();
+      return;
+    }
+    if (home) home.classList.add('hidden');
+    if (bar) {
+      bar.classList.remove('hidden');
+      bar.classList.toggle('immersive-hide', mImmersive && !mSearchOpen);
+    }
+    const titleEl = $('mDocTitle');
+    if (titleEl) titleEl.textContent = tab.name || 'Document.pdf';
+    if (pill) {
+      pill.classList.toggle('hidden', (tab.pageCount || 1) <= 1);
+      pill.classList.toggle('immersive-hide', mImmersive && !mSearchOpen);
+      pill.textContent = `${(tab.pageIndex || 0) + 1} / ${tab.pageCount || 1}`;
+    }
+  }
+
+  function setAndroidSearchOpen(on) {
+    mSearchOpen = Boolean(on);
+    const nRow = $('mNormalRow'), sRow = $('mSearchRow');
+    if (nRow) nRow.classList.toggle('hidden', mSearchOpen);
+    if (sRow) sRow.classList.toggle('hidden', !mSearchOpen);
+    if (mSearchOpen) {
+      mImmersive = false;
+      syncAndroidChrome();
+      setTimeout(() => { const inp = $('mSearchInput'); if (inp) { inp.focus(); inp.select(); } }, 40);
+    } else {
+      const inp = $('mSearchInput');
+      if (inp) inp.value = '';
+      if ($('mSearchCount')) $('mSearchCount').textContent = '';
+      runSearch('');
+    }
+  }
+
   function activeTab() {
     return state.tabs.find((t) => t.id === state.activeTabId) || null;
   }
@@ -765,11 +876,18 @@
   }
 
   // --- PDF Open & Page Loading ---
-  async function openPdfBytes(name, uint8Bytes) {
+  async function openPdfBytes(name, uint8Bytes, androidPdfId) {
     setBusy(true, state.lang === 'hi' ? `"${name}" लोड हो रही है…` : `Loading "${name}"…`);
     try {
+      if (isAndroidMode) {
+        // Smartphone single-document clean flow (replaces open doc cleanly so memory stays super low on phones!)
+        state.tabs = [];
+        mImmersive = false;
+        setAndroidSearchOpen(false);
+      }
       const tab = {
         id: `T_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+        androidPdfId: androidPdfId || null,
         name,
         bytes: uint8Bytes,
         pageIndex: 0,
@@ -810,6 +928,7 @@
       renderTabs();
       updateToolbarState();
       $('emptyDrop').classList.add('hidden');
+      syncAndroidChrome();
       setBusy(false);
     } catch (err) {
       setBusy(false);
@@ -1259,6 +1378,7 @@
     $('statusMetrics').textContent = (tab.mode === 'vector' && vp)
       ? `${vp.lines.length.toLocaleString()} lines • ${(vp.fills ? vp.fills.length : 0).toLocaleString()} fills • ${vp.texts.length.toLocaleString()} texts • ${vp.layers.length} layers`
       : (tab.rasPage ? `${tab.rasPage.texts.length.toLocaleString()} searchable texts` : '');
+    syncAndroidChrome();
   }
 
   function togglePaperTheme() {
@@ -1289,6 +1409,7 @@
     tab.searchMatches = VectorEngine.searchTexts(pool, q, 120);
     tab.searchIdx = 0;
     $('searchCount').textContent = tab.searchMatches.length ? `1/${tab.searchMatches.length}` : '0/0';
+    if ($('mSearchCount')) $('mSearchCount').textContent = tab.searchMatches.length ? `1/${tab.searchMatches.length}` : '0/0';
     if (!tab.searchMatches.length) { pop.classList.add('hidden'); scheduleRender(); ensurePulseLoop(); return; }
 
     tab.searchMatches.slice(0, 35).forEach((m, idx) => {
@@ -1308,6 +1429,7 @@
     const n = tab.searchMatches.length;
     tab.searchIdx = ((idx % n) + n) % n;
     $('searchCount').textContent = `${tab.searchIdx + 1}/${n}`;
+    if ($('mSearchCount')) $('mSearchCount').textContent = `${tab.searchIdx + 1}/${n}`;
     $('searchPop').querySelectorAll('.sr-item').forEach((r, i) => r.classList.toggle('active', i === tab.searchIdx));
     const m = tab.searchMatches[tab.searchIdx];
     zoomToRawPoint(m.x, m.y, m.fontSize, tab);
@@ -1677,8 +1799,16 @@
         }
         const now = Date.now();
         if (now - lastTapTime < 300 && Math.hypot(t0.clientX - lastTapX, t0.clientY - lastTapY) < 28) {
+          clearTimeout(mSingleTapTimer);
           lastTapTime = 0;
-          fitPage(tab);
+          if (isAndroidMode) {
+            const d = pageDims(tab);
+            const fitZ = Math.min((effStageW(tab) - 24) / Math.max(10, d.w), (viewH - 24) / Math.max(10, d.h));
+            if (tab.view.zoom > fitZ * 1.45) fitPage(tab);
+            else zoomAt(sx, sy, (fitZ * 2.5) / Math.max(0.05, tab.view.zoom));
+          } else {
+            fitPage(tab);
+          }
           return;
         }
         lastTapTime = now; lastTapX = t0.clientX; lastTapY = t0.clientY;
@@ -1733,7 +1863,19 @@
       }
     }, { passive: false });
 
-    const endTouch = () => {
+    const endTouch = (e) => {
+      if (isAndroidMode && touchPanning && !touchPinching && e && e.changedTouches && e.changedTouches.length === 1) {
+        const ct = e.changedTouches[0];
+        if (Math.hypot(ct.clientX - tStartX, ct.clientY - tStartY) < 8) {
+          clearTimeout(mSingleTapTimer);
+          mSingleTapTimer = setTimeout(() => {
+            if (!mSearchOpen && activeTab()) {
+              mImmersive = !mImmersive;
+              syncAndroidChrome();
+            }
+          }, 270);
+        }
+      }
       if (touchPanning || touchPinching) {
         touchPanning = false; touchPinching = false;
         scheduleRender(); scheduleHdPatch();
@@ -1788,6 +1930,64 @@
       jumpFromMinimap(e.touches[0]);
     }, { passive: false });
 
+    // Dedicated Android Smartphone Controls (Home FAB, Back, Magnifying-Glass Search, Network-Topology Share, Page Jump)
+    if ($('mFabOpen')) $('mFabOpen').addEventListener('click', triggerOpen);
+    if ($('mBtnBack')) $('mBtnBack').addEventListener('click', () => {
+      const t = activeTab();
+      if (t) closeTab(t.id);
+      mImmersive = false;
+      setAndroidSearchOpen(false);
+      syncAndroidChrome();
+    });
+    if ($('mBtnSearch')) $('mBtnSearch').addEventListener('click', () => setAndroidSearchOpen(true));
+    if ($('mBtnSearchClose')) $('mBtnSearchClose').addEventListener('click', () => setAndroidSearchOpen(false));
+    if ($('mSearchInput')) {
+      $('mSearchInput').addEventListener('input', (e) => runSearch(e.target.value));
+      $('mSearchInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); const t = activeTab(); if (t) jumpToMatch(t.searchIdx + 1); }
+        else if (e.key === 'Escape') setAndroidSearchOpen(false);
+      });
+    }
+    if ($('mBtnSearchPrev')) $('mBtnSearchPrev').addEventListener('click', () => { const t = activeTab(); if (t) jumpToMatch(t.searchIdx - 1); });
+    if ($('mBtnSearchNext')) $('mBtnSearchNext').addEventListener('click', () => { const t = activeTab(); if (t) jumpToMatch(t.searchIdx + 1); });
+    if ($('mBtnSearchClear')) $('mBtnSearchClear').addEventListener('click', () => {
+      if ($('mSearchInput')) $('mSearchInput').value = '';
+      if ($('mSearchCount')) $('mSearchCount').textContent = '';
+      runSearch('');
+    });
+    if ($('mBtnShare')) $('mBtnShare').addEventListener('click', () => {
+      const t = activeTab();
+      if (!t) return;
+      if (root.FastPlanAndroid && typeof root.FastPlanAndroid.sharePdf === 'function' && t.androidPdfId) {
+        root.FastPlanAndroid.sharePdf(String(t.androidPdfId), t.name || 'Document.pdf');
+      } else {
+        showToast('शेयर शीट केवल Android ऐप में उपलब्ध है');
+      }
+    });
+    if ($('mPagePill')) $('mPagePill').addEventListener('click', () => {
+      const t = activeTab();
+      if (!t || (t.pageCount || 1) <= 1) return;
+      $('mJumpInput').value = String((t.pageIndex || 0) + 1);
+      $('mJumpMax').textContent = `/ ${t.pageCount}`;
+      $('mJumpSheet').classList.remove('hidden');
+      setTimeout(() => { $('mJumpInput').focus(); $('mJumpInput').select(); }, 30);
+    });
+    const closeJumpSheet = () => { if ($('mJumpSheet')) $('mJumpSheet').classList.add('hidden'); };
+    const execJumpSheet = () => {
+      const t = activeTab();
+      if (!t) { closeJumpSheet(); return; }
+      const num = parseInt(String($('mJumpInput').value || '').replace(/[^\d]/g, ''), 10);
+      closeJumpSheet();
+      if (Number.isFinite(num)) {
+        const idx = Math.max(0, Math.min(t.pageCount - 1, num - 1));
+        if (idx !== t.pageIndex) loadTabPage(t, idx, false, { preserveZoom: true });
+      }
+    };
+    if ($('mJumpCancel')) $('mJumpCancel').addEventListener('click', closeJumpSheet);
+    if ($('mJumpGo')) $('mJumpGo').addEventListener('click', execJumpSheet);
+    if ($('mJumpInput')) $('mJumpInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); execJumpSheet(); } });
+    if ($('mJumpSheet')) $('mJumpSheet').addEventListener('click', (e) => { if (e.target === $('mJumpSheet')) closeJumpSheet(); });
+
     // Keyboard shortcuts
     root.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('searchInput').focus(); $('searchInput').select(); return; }
@@ -1814,23 +2014,48 @@
   // Android Native Streaming Bridge (serves PDFs directly via https://appassets.androidplatform.net/pdf/<id>)
   root.__fpOpenAndroidPdf = async function (pdfId, fileName) {
     try {
+      const sp = $('mSplash');
+      if (sp) sp.classList.add('fade-out');
       setBusy(true, `"${fileName || 'Document.pdf'}" लोड हो रही है…`);
       const resp = await fetch(`/pdf/${encodeURIComponent(String(pdfId))}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const buf = new Uint8Array(await resp.arrayBuffer());
-      await openPdfBytes(fileName || 'Document.pdf', buf);
+      await openPdfBytes(fileName || 'Document.pdf', buf, String(pdfId));
     } catch (err) {
       setBusy(false);
       showToast(`PDF खोलने में त्रुटि: ${err && err.message ? err.message : err}`);
     }
   };
 
+  root.__fpHandleAndroidBack = function () {
+    const js = $('mJumpSheet');
+    if (js && !js.classList.contains('hidden')) { js.classList.add('hidden'); return 'handled'; }
+    if (mSearchOpen) { setAndroidSearchOpen(false); return 'handled'; }
+    const t = activeTab();
+    if (t) {
+      closeTab(t.id);
+      mImmersive = false;
+      syncAndroidChrome();
+      return 'handled';
+    }
+    return 'exit';
+  };
+
   async function bootstrap() {
     renderSidebar();
     resizeCanvas(false);
     wireEvents();
-    if (root.FastPlanAndroid && typeof root.FastPlanAndroid.onReady === 'function') {
-      try { root.FastPlanAndroid.onReady(); } catch (_) {}
+    if (isAndroidMode) {
+      syncAndroidChrome();
+      const launchedWithPdf = Boolean(root.FastPlanAndroid && typeof root.FastPlanAndroid.wasLaunchedWithPdf === 'function' && root.FastPlanAndroid.wasLaunchedWithPdf());
+      const sp = $('mSplash');
+      if (sp) {
+        if (launchedWithPdf) sp.classList.add('fade-out');
+        else setTimeout(() => sp.classList.add('fade-out'), 950);
+      }
+      if (root.FastPlanAndroid && typeof root.FastPlanAndroid.onReady === 'function') {
+        try { root.FastPlanAndroid.onReady(); } catch (_) {}
+      }
     }
     const invoke = getTauriInvoke();
     if (invoke) {

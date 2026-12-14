@@ -3,13 +3,13 @@ package com.fastplanpdf.viewer;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
-import android.view.View;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -19,7 +19,9 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -35,9 +37,12 @@ public class MainActivity extends Activity {
     private static final String APP_HOST = "appassets.androidplatform.net";
     private static final String APP_ORIGIN = "https://" + APP_HOST;
     private static final int REQ_PICK_PDF = 1042;
+    private static final String PREFS_NAME = "fastplanpdf_recents";
+    private static final String KEY_RECENTS = "recents_json";
 
     private WebView webView;
     private volatile boolean jsReady = false;
+    private volatile boolean launchedWithPdf = false;
     private final AtomicInteger pdfSeq = new AtomicInteger(1);
     private final ConcurrentHashMap<String, Uri> pdfUris = new ConcurrentHashMap<>();
     private final List<PendingPdf> pendingQueue = new ArrayList<>();
@@ -45,7 +50,12 @@ public class MainActivity extends Activity {
     private static class PendingPdf {
         final String id;
         final String name;
-        PendingPdf(String id, String name) { this.id = id; this.name = name; }
+        final long size;
+        PendingPdf(String id, String name, long size) {
+            this.id = id;
+            this.name = name;
+            this.size = size;
+        }
     }
 
     @Override
@@ -53,9 +63,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#141518"));
+        root.setBackgroundColor(Color.parseColor("#121318"));
 
-        // Safe-area insets for Android 15/16 edge-to-edge status bar & gesture navigation bar
+        // Safe-area insets for Android 15/16 edge-to-edge status bar, cutout & navigation bar
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets sys = insets.getInsets(
@@ -74,7 +84,7 @@ public class MainActivity extends Activity {
         });
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#141518"));
+        webView.setBackgroundColor(Color.parseColor("#121318"));
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
@@ -142,7 +152,7 @@ public class MainActivity extends Activity {
         ));
         setContentView(root);
 
-        handleIncomingIntent(getIntent());
+        handleIncomingIntent(getIntent(), true);
         webView.loadUrl(APP_ORIGIN + "/index.html");
     }
 
@@ -150,42 +160,62 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleIncomingIntent(intent);
+        handleIncomingIntent(intent, false);
     }
 
-    private void handleIncomingIntent(Intent intent) {
+    private void handleIncomingIntent(Intent intent, boolean isInitial) {
         if (intent == null) return;
         String action = intent.getAction();
+        Uri uri = null;
         if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
-            queuePdfUri(intent.getData());
+            uri = intent.getData();
         } else if (Intent.ACTION_SEND.equals(action)) {
-            Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-            if (uri != null) queuePdfUri(uri);
+            uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
         }
+        if (uri != null) {
+            if (isInitial) launchedWithPdf = true;
+            tryPersistPermission(uri, intent.getFlags());
+            queuePdfUri(uri, true);
+        }
+    }
+
+    private void tryPersistPermission(Uri uri, int intentFlags) {
+        try {
+            int takeFlags = intentFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            if (takeFlags == 0) takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            getContentResolver().takePersistableUriPermission(uri, takeFlags);
+        } catch (Exception ignored) {}
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_PICK_PDF || resultCode != RESULT_OK || data == null) return;
+        int flags = data.getFlags();
         ClipData clip = data.getClipData();
         if (clip != null && clip.getItemCount() > 0) {
             for (int i = 0; i < clip.getItemCount(); i++) {
                 Uri u = clip.getItemAt(i).getUri();
-                if (u != null) queuePdfUri(u);
+                if (u != null) {
+                    tryPersistPermission(u, flags);
+                    queuePdfUri(u, true);
+                }
             }
         } else if (data.getData() != null) {
-            queuePdfUri(data.getData());
+            tryPersistPermission(data.getData(), flags);
+            queuePdfUri(data.getData(), true);
         }
     }
 
-    private void queuePdfUri(Uri uri) {
+    private void queuePdfUri(Uri uri, boolean saveRecent) {
         String id = String.valueOf(pdfSeq.getAndIncrement());
         String name = resolveDisplayName(uri);
+        long size = resolveFileSize(uri);
         pdfUris.put(id, uri);
+        if (saveRecent) saveRecentItem(uri.toString(), name, size);
         synchronized (pendingQueue) {
             if (!jsReady) {
-                pendingQueue.add(new PendingPdf(id, name));
+                pendingQueue.add(new PendingPdf(id, name, size));
                 return;
             }
         }
@@ -198,6 +228,27 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (webView != null) webView.evaluateJavascript(js, null);
         });
+    }
+
+    private void saveRecentItem(String uriStr, String name, long size) {
+        try {
+            SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            JSONArray oldArr = new JSONArray(sp.getString(KEY_RECENTS, "[]"));
+            JSONArray nextArr = new JSONArray();
+            JSONObject cur = new JSONObject();
+            cur.put("uri", uriStr);
+            cur.put("name", name);
+            cur.put("size", size);
+            cur.put("ts", System.currentTimeMillis());
+            nextArr.put(cur);
+            for (int i = 0; i < oldArr.length() && nextArr.length() < 25; i++) {
+                JSONObject it = oldArr.optJSONObject(i);
+                if (it == null) continue;
+                if (uriStr.equals(it.optString("uri")) || name.equals(it.optString("name"))) continue;
+                nextArr.put(it);
+            }
+            sp.edit().putString(KEY_RECENTS, nextArr.toString()).apply();
+        } catch (Exception ignored) {}
     }
 
     private String resolveDisplayName(Uri uri) {
@@ -214,6 +265,16 @@ public class MainActivity extends Activity {
             return slash >= 0 ? seg.substring(slash + 1) : seg;
         }
         return "Document.pdf";
+    }
+
+    private long resolveFileSize(Uri uri) {
+        if (uri == null) return 0;
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                return c.getLong(0);
+            }
+        } catch (Exception ignored) {}
+        return 0;
     }
 
     private static String guessMime(String path) {
@@ -237,7 +298,7 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (webView != null) {
             webView.evaluateJavascript(
-                    "(function(){var sb=document.getElementById('leftSidebar');if(sb&&!sb.classList.contains('hidden')&&window.innerWidth<820){document.getElementById('btnToggleSidebar').click();return 'handled';}var zm=document.getElementById('zoomMenu');if(zm&&!zm.classList.contains('hidden')){zm.classList.add('hidden');return 'handled';}return 'exit';})()",
+                    "(window.__fpHandleAndroidBack ? window.__fpHandleAndroidBack() : 'exit')",
                     res -> {
                         if (res == null || !res.contains("handled")) {
                             runOnUiThread(MainActivity.super::onBackPressed);
@@ -251,13 +312,70 @@ public class MainActivity extends Activity {
 
     private class AndroidBridge {
         @JavascriptInterface
+        public boolean wasLaunchedWithPdf() {
+            return launchedWithPdf;
+        }
+
+        @JavascriptInterface
         public void pickPdf() {
             runOnUiThread(() -> {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType("application/pdf");
-                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                 startActivityForResult(i, REQ_PICK_PDF);
+            });
+        }
+
+        @JavascriptInterface
+        public String getRecentPdfs() {
+            try {
+                SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                return sp.getString(KEY_RECENTS, "[]");
+            } catch (Exception ex) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public void openRecentPdf(String uriStr) {
+            if (uriStr == null || uriStr.trim().isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    Uri u = Uri.parse(uriStr);
+                    // Verify read access before queuing
+                    try (InputStream test = getContentResolver().openInputStream(u)) {
+                        if (test == null) throw new Exception("Unreadable");
+                    }
+                    queuePdfUri(u, true);
+                } catch (Exception ex) {
+                    Toast.makeText(MainActivity.this, "यह फ़ाइल हटाई या बदली जा चुकी है — कृपया दोबारा चुनें", Toast.LENGTH_SHORT).show();
+                    pickPdf();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void sharePdf(String pdfId, String fileName) {
+            Uri uri = pdfUris.get(pdfId);
+            runOnUiThread(() -> {
+                if (uri == null) {
+                    Toast.makeText(MainActivity.this, "शेयर करने के लिए कोई PDF खुली नहीं है", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                try {
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("application/pdf");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    if (fileName != null && !fileName.isEmpty()) {
+                        send.putExtra(Intent.EXTRA_SUBJECT, fileName);
+                    }
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    send.setClipData(ClipData.newRawUri(fileName != null ? fileName : "PDF", uri));
+                    startActivity(Intent.createChooser(send, "PDF शेयर करें"));
+                } catch (Exception ex) {
+                    Toast.makeText(MainActivity.this, "शेयर करने में त्रुटि: " + ex.getMessage(), Toast.LENGTH_SHORT).show();
+                }
             });
         }
 

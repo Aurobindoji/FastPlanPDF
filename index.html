@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FastPlanPDF — 60 FPS CAD Engineering PDF Reader</title>
   <link rel="stylesheet" href="styles/app.css" />
+  <link rel="stylesheet" href="styles/mobile.css" />
 </head>
 <body data-paper="white">
   <div class="app-shell">
@@ -184,6 +185,83 @@
     <button type="button" class="zoom-opt" data-zoom="4">400%</button>
     <button type="button" class="zoom-opt" data-zoom="8">800%</button>
     <button type="button" class="zoom-opt" data-zoom="16">1600%</button>
+  </div>
+
+  <!-- Dedicated Native-Grade Android Smartphone UI (Hidden on Desktop) -->
+  <div id="mSplash" class="m-splash">
+    <svg class="m-splash-logo" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="mBg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f43f5e"/><stop offset="50%" stop-color="#dc2626"/><stop offset="100%" stop-color="#881337"/>
+        </linearGradient>
+        <linearGradient id="mFold" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0%" stop-color="#fda4af"/><stop offset="100%" stop-color="#fff1f2"/>
+        </linearGradient>
+      </defs>
+      <path d="M 48 18 L 166 18 L 220 72 L 220 214 Q 220 236 198 236 L 48 236 Q 26 236 26 214 L 26 40 Q 26 18 48 18 Z" fill="url(#mBg)"/>
+      <path d="M 166 18 L 166 64 Q 166 76 178 76 L 220 76 L 220 72 Z" fill="rgba(69,10,10,0.34)"/>
+      <path d="M 166 18 L 220 72 L 180 72 Q 166 72 166 58 Z" fill="url(#mFold)"/>
+      <rect x="36" y="102" width="174" height="86" rx="16" fill="rgba(24,6,12,0.30)"/>
+      <text x="123" y="166" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial Black, sans-serif" font-size="68" font-weight="900" letter-spacing="3">PDF</text>
+    </svg>
+    <div class="m-splash-title">FastPlanPDF</div>
+    <div class="m-splash-sub">60 FPS Engineering PDF Reader</div>
+    <div class="m-splash-bar"><span></span></div>
+  </div>
+
+  <div id="mHome" class="m-home">
+    <div class="m-home-hdr">
+      <span class="logo-pdf">PDF</span>
+      <h1>FastPlanPDF</h1>
+    </div>
+    <div class="m-home-body">
+      <div class="m-home-sec">हाल की फ़ाइलें (Recent)</div>
+      <div id="mRecentList" class="m-recent-list"></div>
+    </div>
+    <button id="mFabOpen" class="m-fab" type="button" aria-label="Open PDF">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+    </button>
+  </div>
+
+  <div id="mReaderBar" class="m-reader-bar hidden">
+    <div id="mNormalRow" class="m-normal-row">
+      <button id="mBtnBack" class="m-icon-btn" type="button" aria-label="Back">
+        <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      </button>
+      <div id="mDocTitle" class="m-doc-title">Document.pdf</div>
+      <button id="mBtnSearch" class="m-icon-btn" type="button" aria-label="Search">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      </button>
+      <button id="mBtnShare" class="m-icon-btn" type="button" aria-label="Share">
+        <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+      </button>
+    </div>
+    <div id="mSearchRow" class="m-search-row hidden">
+      <button id="mBtnSearchClose" class="m-icon-btn" type="button" aria-label="Close Search">
+        <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      </button>
+      <input id="mSearchInput" class="m-search-inp" type="text" placeholder="PDF में खोजें…" />
+      <span id="mSearchCount" class="m-search-cnt"></span>
+      <button id="mBtnSearchPrev" class="m-sm-btn" type="button" aria-label="Previous">▲</button>
+      <button id="mBtnSearchNext" class="m-sm-btn" type="button" aria-label="Next">▼</button>
+      <button id="mBtnSearchClear" class="m-sm-btn" type="button" aria-label="Clear">✕</button>
+    </div>
+  </div>
+
+  <button id="mPagePill" class="m-page-pill hidden" type="button">1 / 1</button>
+
+  <div id="mJumpSheet" class="m-jump-sheet hidden">
+    <div class="m-jump-card">
+      <h3>पेज पर जाएँ (Go to Page)</h3>
+      <div class="m-jump-row">
+        <input id="mJumpInput" class="m-jump-inp" type="text" inputmode="numeric" placeholder="1" />
+        <span id="mJumpMax" style="color:#9ca3af;font-family:Consolas,monospace;font-size:14px">/ 1</span>
+      </div>
+      <div class="m-jump-actions">
+        <button id="mJumpCancel" class="m-btn-ghost" type="button">रद्द करें</button>
+        <button id="mJumpGo" class="m-btn-primary" type="button">जाएँ</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast"></div>
