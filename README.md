@@ -24,13 +24,29 @@
 
 ---
 
+## Android App (v1.1.6)
+
+A clean phone reader that uses the same Vector + HD Raster engines, fully offline.
+
+- **Continuous multi-page scrolling:** all pages flow one after another, like a normal PDF reader, also when zoomed in. Only pages on or near the screen are loaded, so long documents stay light on memory.
+- **Long, natural fling:** a strong swipe glides about 20+ pages, repeated swipes add up, and slow swipes stay easy to control. Scrolling stops at the first and last page.
+- **Smooth zoom:** pinch-to-zoom and animated double-tap zoom; zooming out stops at about two pages on screen.
+- **Right-edge page scrollbar:** lights up during a fast swipe; drag it to jump anywhere, with a large page number shown at the bottom.
+- **Search** in both Vector and Raster PDFs with auto-zoom pinpoint and highlight ring.
+- **☰ Menu:** Recent Files, Open New PDF, Check for Updates, Hindi / English language, About.
+- Native *Open With PDF* and *Share*; Android 7.0+ (API 24–36).
+
+---
+
 ## Download (Windows x64 & Android)
 
 Grab the latest lightweight binaries from [**GitHub Releases**](https://github.com/Aurobindoji/FastPlanPDF/releases):
 
+- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.6.apk`
 - **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.0.0.exe`
 - **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.0.0.exe`
-- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.0.0.apk` (with Pinch-to-Zoom, Touch-Pan & native *Open With PDF*)
+
+Already have the Android app? Open **☰ → Check for Updates** to get the newest APK.
 
 ---
 
@@ -39,8 +55,9 @@ Grab the latest lightweight binaries from [**GitHub Releases**](https://github.c
 ### Prerequisites
 - [Node.js](https://nodejs.org/) (v18+)
 - [Rust & Cargo](https://rustup.rs/) (for Tauri v2 desktop build)
+- For Android: JDK 17+, Android SDK (platform 36, build-tools 36.0.0) and Gradle 8.x
 
-### Commands
+### Windows Desktop
 ```bash
 npm install
 npm test
@@ -48,6 +65,16 @@ npm run build:tauri
 ```
 
 Built binaries will be generated under `src-tauri/target/release/`.
+
+### Android APK
+```bash
+npm install
+npm run prepare:android      # stages the mobile UI + engines into android/app/src/main/assets/www/
+cd android
+gradle assembleDebug         # or assembleRelease
+```
+
+The APK is generated under `android/app/build/outputs/apk/`.
 
 ---
 
