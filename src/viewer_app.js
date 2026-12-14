@@ -216,6 +216,28 @@
     return parseInt(s.slice(0, 2), 16) > 230 && parseInt(s.slice(2, 4), 16) > 230 && parseInt(s.slice(4, 6), 16) > 230;
   }
 
+  function mapFillForCadDark(hex) {
+    const s = String(hex || '').replace('#', '');
+    if (s.length !== 6) return hex || '#e2e8f0';
+    const r = parseInt(s.slice(0, 2), 16);
+    const g = parseInt(s.slice(2, 4), 16);
+    const b = parseInt(s.slice(4, 6), 16);
+    if (r > 235 && g > 235 && b > 235) return '#161b22';
+    if (r + g + b < 110) return '#e2e8f0';
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    // Light gray / pastel shaded table headers (e.g. #d9d9d9, #dce6f1, #fff2cc) -> deep dark slate preserving subtle tint so white text stays razor-sharp!
+    if (lum > 165 && sat < 75) {
+      const base = 24 + Math.round((255 - lum) * 0.72);
+      const clamp = (v) => Math.max(22, Math.min(96, Math.round(v)));
+      const nr = clamp(base + (r - lum) * 0.55);
+      const ng = clamp(base + (g - lum) * 0.55);
+      const nb = clamp(base + (b - lum) * 0.55);
+      return '#' + ((1 << 24) | (nr << 16) | (ng << 8) | nb).toString(16).slice(1);
+    }
+    return hex;
+  }
+
   const RASTER_DARK_FILTER = 'invert(0.91) hue-rotate(180deg) contrast(1.06)';
 
   const VECTOR_FONT_STACKS = {
@@ -283,10 +305,7 @@
         const fl = vp.fills[i];
         if (!fl || hidden.has(fl.layer)) continue;
         let col = fl.rgbHex || '#000000';
-        if (isCadDark) {
-          if (isNearWhite(col)) col = '#161b22';
-          else if (isNearBlack(col)) col = '#e2e8f0';
-        }
+        if (isCadDark) col = mapFillForCadDark(col);
         const bk = `${col}|${fl.rule}|${fl.seam ? 1 : 0}`;
         let b = fBatches.get(bk);
         if (!b) { b = { col, rule: fl.rule, seam: fl.seam, list: [] }; fBatches.set(bk, b); }
@@ -475,10 +494,7 @@
             if (!fl || hidden.has(fl.layer)) return;
             if (fl.maxX < visMinX || fl.minX > visMaxX || fl.maxY < visMinY || fl.minY > visMaxY) return;
             let col = fl.rgbHex || '#000000';
-            if (isCadDark) {
-              if (isNearWhite(col)) col = '#161b22';
-              else if (isNearBlack(col)) col = '#e2e8f0';
-            }
+            if (isCadDark) col = mapFillForCadDark(col);
             const bk = `${col}|${fl.rule}|${fl.seam ? 1 : 0}`;
             let b = fillBatches.get(bk);
             if (!b) { b = { col, rule: fl.rule, seam: fl.seam, list: [] }; fillBatches.set(bk, b); }
