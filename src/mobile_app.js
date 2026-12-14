@@ -205,14 +205,19 @@
     }
   }
 
-  // Multi-page PDFs: zooming out stops when 2 pages fill the screen height
+  // Zoom-out limit: multi-page PDFs stop when 2 pages fill the screen height,
+  // a single-page PDF stops at half of "whole page fits the screen"
   function clampZoom(z) {
     let lo = MIN_ZOOM;
-    if (docState && docState.pages && docState.pageCount > 1) {
+    if (docState && docState.pages) {
       const p = curPage();
       const fitZ = Math.min((effW() - 24) / Math.max(10, p.w), (viewH - 88) / Math.max(10, p.h));
-      const twoZ = (viewH - 60) / (2 * p.h + docState.gap);
-      lo = Math.max(MIN_ZOOM, Math.min(fitZ, twoZ));
+      if (docState.pageCount > 1) {
+        const twoZ = (viewH - 60) / (2 * p.h + docState.gap);
+        lo = Math.max(MIN_ZOOM, Math.min(fitZ, twoZ));
+      } else {
+        lo = Math.max(MIN_ZOOM * 0.1, fitZ * 0.5);
+      }
     }
     return Math.max(lo, Math.min(MAX_ZOOM, z));
   }
@@ -1248,7 +1253,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.6';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.7';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1305,7 +1310,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.6').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.7').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1333,7 +1338,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.6', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.7', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
