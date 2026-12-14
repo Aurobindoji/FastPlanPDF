@@ -81,10 +81,10 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .tb-search-nav { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 10px; padding: 1px 3px; border-radius: 3px; }
 .tb-search-nav:hover { background: var(--chrome-hover); color: #fff; }
 
-/* 3. Workspace Body: Left Icon Rail + Collapsible Sidebar + Main Canvas Stage */
+/* 3. Workspace Body: Main Canvas Stage + Right Sidebar + Right Icon Rail */
 .workspace { display: flex; flex: 1; min-height: 0; overflow: hidden; }
 
-.left-rail { width: 38px; background: var(--chrome-dark); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 4px; flex-shrink: 0; z-index: 10; }
+.left-rail { width: 38px; background: var(--chrome-dark); border-left: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 4px; flex-shrink: 0; z-index: 10; }
 .rail-btn { width: 30px; height: 30px; border-radius: 5px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; display: grid; place-items: center; position: relative; }
 .rail-btn:hover { background: var(--chrome-hover); color: #fff; }
 .rail-btn.active { background: var(--accent); color: #fff; }
@@ -92,13 +92,17 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .rail-btn.placeholder:hover { opacity: 1; }
 .rail-spacer { flex: 1; }
 
-.left-sidebar { width: 218px; background: var(--chrome-panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; overflow: hidden; }
+.left-sidebar { width: 218px; background: var(--chrome-panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; overflow: hidden; }
 .left-sidebar.hidden { display: none; }
 .sb-subbar { display: flex; align-items: center; justify-content: space-between; gap: 4px; height: 30px; padding: 0 8px; background: #1a1b1f; border-bottom: 1px solid var(--border); font-size: 11.5px; font-weight: 700; color: var(--text); flex-shrink: 0; }
 .sb-mini-tools { display: flex; gap: 3px; }
 .sb-mini-btn { height: 22px; padding: 0 6px; border-radius: 3px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; }
 .sb-mini-btn:hover { background: var(--chrome-hover); color: #fff; }
 .sb-body { position: relative; flex: 1; overflow-y: auto; padding: 8px; }
+.sb-body::-webkit-scrollbar { width: 9px; }
+.sb-body::-webkit-scrollbar-track { background: #18191d; }
+.sb-body::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 5px; border: 2px solid #18191d; }
+.sb-body::-webkit-scrollbar-thumb:hover { background: #3b82f6; }
 
 /* Thumbnails Panel (Unlimited Pages + Smooth Scroll Sync) */
 .thumb-card { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px; border-radius: 5px; border: 1px solid transparent; cursor: pointer; margin-bottom: 8px; background: rgba(255, 255, 255, 0.02); min-height: 184px; }
@@ -137,8 +141,8 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .stage-scroll-tip { position: absolute; right: 20px; top: 8px; padding: 4px 9px; border-radius: 5px; background: #111827; border: 1px solid var(--accent); color: #f8fafc; font-size: 11.5px; font-weight: 700; font-family: Consolas, monospace; white-space: nowrap; box-shadow: var(--shadow); pointer-events: none; }
 .stage-scroll-tip.hidden { display: none; }
 
-/* Search Dropdown Popup (under top-right search input) */
-.search-pop { position: absolute; top: 6px; right: 10px; z-index: 35; width: 290px; max-height: 260px; overflow-y: auto; background: var(--chrome-panel); border: 1px solid var(--accent); border-radius: 6px; box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+/* Search Dropdown Popup (under top-right search input, clear of stage scrollbar) */
+.search-pop { position: absolute; top: 6px; right: 20px; z-index: 35; width: 290px; max-height: 260px; overflow-y: auto; background: var(--chrome-panel); border: 1px solid var(--accent); border-radius: 6px; box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; gap: 2px; }
 .search-pop.hidden { display: none; }
 .sr-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 4px; cursor: pointer; font-size: 11.5px; }
 .sr-item:hover, .sr-item.active { background: var(--accent-soft); color: #93c5fd; }
@@ -150,8 +154,8 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .measure-bar.hidden { display: none; }
 .measure-val { font-family: Consolas, monospace; font-size: 13px; color: #60a5fa; font-weight: 800; }
 
-/* Corner Minimap (Bottom-Right, shifted clear of Right Page Scrollbar) */
-.minimap-box { position: absolute; right: 24px; bottom: 12px; z-index: 22; width: 214px; background: var(--chrome-panel); border: 1px solid var(--border); border-radius: 7px; box-shadow: var(--shadow); overflow: hidden; }
+/* Corner Minimap (Overview Radar — Bottom-Left) */
+.minimap-box { position: absolute; left: 14px; bottom: 12px; z-index: 22; width: 214px; background: var(--chrome-panel); border: 1px solid var(--border); border-radius: 7px; box-shadow: var(--shadow); overflow: hidden; }
 .minimap-box.hidden { display: none; }
 .mm-hdr { display: flex; align-items: center; justify-content: space-between; padding: 3px 7px; background: var(--chrome-dark); border-bottom: 1px solid var(--border); font-size: 10.5px; font-weight: 700; color: var(--muted); }
 #minimapCanvas { display: block; width: 212px; height: 142px; cursor: crosshair; background: var(--stage-bg); }

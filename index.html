@@ -25,7 +25,7 @@
       <input id="fileInput" type="file" accept=".pdf,application/pdf" multiple style="display:none" />
       <button class="tb-btn icon-only placeholder" data-ph="Save" title="Save (Placeholder)">💾</button>
       <button class="tb-btn icon-only placeholder" data-ph="Print" title="Print (Placeholder)">🖨️</button>
-      <button id="btnToggleSidebar" class="tb-btn icon-only active" title="Toggle Left Sidebar">◧</button>
+      <button id="btnToggleSidebar" class="tb-btn icon-only active" title="Toggle Right Sidebar">◨</button>
 
       <div class="tb-sep"></div>
 
@@ -82,30 +82,8 @@
       <button class="tb-btn icon-only placeholder" data-ph="More Tools" title="More (Placeholder)">⋮</button>
     </div>
 
-    <!-- 3. Main Workspace: Left Icon Rail + Left Sidebar + Canvas Stage -->
+    <!-- 3. Main Workspace: Main Canvas Stage + Right Sidebar + Right Icon Rail -->
     <div class="workspace">
-      <!-- Vertical Left Icon Rail (PDF24 Style) -->
-      <div class="left-rail">
-        <button class="rail-btn active" data-panel="thumbs" title="Page Thumbnails">🖼️</button>
-        <button class="rail-btn" data-panel="layers" title="AutoCAD / Color Layers (L)">📑</button>
-        <button class="rail-btn placeholder" data-panel="bookmarks" title="Bookmarks / Outline (Placeholder)">🔖</button>
-        <button class="rail-btn placeholder" data-panel="attach" title="Attachments (Placeholder)">📎</button>
-        <button class="rail-btn" data-panel="info" title="Document Info">ℹ️</button>
-        <button class="rail-btn placeholder" data-panel="annotate" title="Annotate / Markup (Placeholder)">✏️</button>
-        <button class="rail-btn placeholder" data-panel="sign" title="Sign & Stamp (Placeholder)">✍️</button>
-        <div class="rail-spacer"></div>
-        <button class="rail-btn" data-panel="settings" title="Viewer Settings">⚙️</button>
-      </div>
-
-      <!-- Collapsible Left Panel -->
-      <aside id="leftSidebar" class="left-sidebar">
-        <div class="sb-subbar">
-          <span id="sbTitle">Thumbnails</span>
-          <div id="sbTools" class="sb-mini-tools"></div>
-        </div>
-        <div id="sbBody" class="sb-body"></div>
-      </aside>
-
       <!-- High-Speed Main Viewport Stage -->
       <div id="stageWrap" class="stage-wrap">
         <canvas id="mainCanvas"></canvas>
@@ -129,7 +107,7 @@
           <button id="btnMeasureClear" class="tb-btn icon-only" style="height:22px;width:22px">✕</button>
         </div>
 
-        <!-- Corner Minimap (Overview Radar) -->
+        <!-- Corner Minimap (Overview Radar — Bottom-Left) -->
         <div id="minimapBox" class="minimap-box hidden">
           <div class="mm-hdr">
             <span>🗺️ Overview</span>
@@ -159,6 +137,28 @@
           <span class="spinner"></span>
           <span id="busyText">PDF लोड हो रही है…</span>
         </div>
+      </div>
+
+      <!-- Collapsible Right Panel (Thumbnails / Layers / Info / Settings) -->
+      <aside id="leftSidebar" class="left-sidebar">
+        <div class="sb-subbar">
+          <span id="sbTitle">Thumbnails</span>
+          <div id="sbTools" class="sb-mini-tools"></div>
+        </div>
+        <div id="sbBody" class="sb-body"></div>
+      </aside>
+
+      <!-- Vertical Right Icon Rail -->
+      <div class="left-rail">
+        <button class="rail-btn active" data-panel="thumbs" title="Page Thumbnails">🖼️</button>
+        <button class="rail-btn" data-panel="layers" title="AutoCAD / Color Layers (L)">📑</button>
+        <button class="rail-btn placeholder" data-panel="bookmarks" title="Bookmarks / Outline (Placeholder)">🔖</button>
+        <button class="rail-btn placeholder" data-panel="attach" title="Attachments (Placeholder)">📎</button>
+        <button class="rail-btn" data-panel="info" title="Document Info">ℹ️</button>
+        <button class="rail-btn placeholder" data-panel="annotate" title="Annotate / Markup (Placeholder)">✏️</button>
+        <button class="rail-btn placeholder" data-panel="sign" title="Sign & Stamp (Placeholder)">✍️</button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn" data-panel="settings" title="Viewer Settings">⚙️</button>
       </div>
     </div>
 
