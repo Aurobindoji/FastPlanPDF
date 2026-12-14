@@ -175,68 +175,233 @@
     return parseInt(s.slice(0, 2), 16) > 230 && parseInt(s.slice(2, 4), 16) > 230 && parseInt(s.slice(4, 6), 16) > 230;
   }
 
+  // --- Continuous Multi-Page Layout (all pages stacked top-to-bottom in one world space, like a normal PDF reader) ---
+  const KEEP_RADIUS = 3;      // keep loaded pages within ±3 of the current page, free the rest
+  const MAX_LOAD_AHEAD = 6;   // never load more than 6 pages for one view (zoomed far out)
+  let scrubDraggingNow = false; // right-edge scrub bar is being dragged (thumb follows the finger, not the view)
+  let gestureZooming = false;   // pinch or animated zoom running: draw from cached bitmaps, parse no pages
+  let flingSpeed = 0;           // current fling speed (px/ms); fast flings skip page parsing to stay smooth
+  let zoomAnimId = 0, flingId = 0;
+
+  // Page pill text: "12 / 40", or "पेज 12 / 40" while the scrollbar is being dragged
+  function pillText(i) {
+    const n = docState ? docState.pageCount : 1;
+    return scrubDraggingNow ? `${tr('pageLbl')} ${i + 1} / ${n}` : `${i + 1} / ${n}`;
+  }
+
+  // Fast swipe lights up the scrollbar thumb; it fades shortly after the glide slows down
+  let flingGlowTimer = 0, flingGlowOn = false;
+  function setFlingGlow(on) {
+    const thumb = $('mScrollThumb');
+    if (!thumb) return;
+    if (on) {
+      clearTimeout(flingGlowTimer); flingGlowTimer = 0;
+      if (!flingGlowOn) { thumb.classList.add('flinging'); flingGlowOn = true; }
+    } else if (flingGlowOn && !flingGlowTimer) {
+      flingGlowTimer = setTimeout(() => {
+        flingGlowTimer = 0; flingGlowOn = false;
+        thumb.classList.remove('flinging');
+      }, 700);
+    }
+  }
+
+  // Multi-page PDFs: zooming out stops when 2 pages fill the screen height
+  function clampZoom(z) {
+    let lo = MIN_ZOOM;
+    if (docState && docState.pages && docState.pageCount > 1) {
+      const p = curPage();
+      const fitZ = Math.min((effW() - 24) / Math.max(10, p.w), (viewH - 88) / Math.max(10, p.h));
+      const twoZ = (viewH - 60) / (2 * p.h + docState.gap);
+      lo = Math.max(MIN_ZOOM, Math.min(fitZ, twoZ));
+    }
+    return Math.max(lo, Math.min(MAX_ZOOM, z));
+  }
+
+  function layoutPages(d) {
+    let maxW = 10;
+    for (let i = 0; i < d.pages.length; i++) maxW = Math.max(maxW, d.pages[i].w);
+    const gap = Math.max(6, maxW * 0.02);
+    let y = 0;
+    for (let i = 0; i < d.pages.length; i++) {
+      const p = d.pages[i];
+      p.x = (maxW - p.w) * 0.5;
+      p.y = y;
+      y += p.h + gap;
+    }
+    d.maxW = maxW;
+    d.gap = gap;
+    d.totalH = Math.max(10, y - gap);
+  }
+
+  function curPage() {
+    return docState && docState.pages ? docState.pages[docState.pageIndex] : null;
+  }
+
   function pageDims() {
-    const p = docState && (docState.mode === 'vector' ? docState.vecPage : docState.rasPage);
-    return p ? { w: p.pageW, h: p.pageH } : { w: 595, h: 842 };
+    const p = curPage();
+    return p ? { w: p.w, h: p.h } : { w: 595, h: 842 };
   }
 
   function effW() {
     return (docState && docState.pageCount > 1) ? Math.max(120, viewW - 18) : viewW;
   }
 
-  function fitPage() {
-    if (!docState) return;
-    const d = pageDims();
-    const ew = effW();
-    const padX = 12, padTop = 64, padBot = 24;
-    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min((ew - padX * 2) / Math.max(10, d.w), (viewH - padTop - padBot) / Math.max(10, d.h))));
-    docState.view.zoom = z;
-    docState.view.x = (ew - d.w * z) * 0.5;
-    docState.view.y = padTop + Math.max(0, (viewH - padTop - padBot - d.h * z) * 0.5);
-    scheduleRender();
-    scheduleHdPatch();
+  // Index of the first page whose bottom is below world-Y (binary search)
+  function pageIndexAtY(wy) {
+    const pg = docState.pages;
+    let lo = 0, hi = pg.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pg[mid].y + pg[mid].h < wy) lo = mid + 1; else hi = mid;
+    }
+    return lo;
   }
 
-  function centerLockPage(preserveZoom) {
-    if (!docState) return;
-    if (!preserveZoom || !Number.isFinite(docState.view.zoom) || docState.view.zoom <= 0) {
-      fitPage();
-      return;
+  function visiblePageRange() {
+    const v = docState.view;
+    const top = (0 - v.y) / v.zoom;
+    const bot = (viewH - v.y) / v.zoom;
+    const pg = docState.pages;
+    const i0 = pageIndexAtY(top);
+    let i1 = i0;
+    while (i1 + 1 < pg.length && pg[i1 + 1].y < bot) i1++;
+    return [i0, i1];
+  }
+
+  // The page under the screen centre is the "current" page (page pill, scrollbar, search)
+  function centerPageIndex() {
+    const v = docState.view;
+    const cy = (viewH * 0.5 - v.y) / v.zoom;
+    const i = pageIndexAtY(cy);
+    const p = docState.pages[i];
+    // Centre fell in the gap above page i -> the previous page is closer
+    if (i > 0 && cy < p.y) {
+      const prev = docState.pages[i - 1];
+      if (cy - (prev.y + prev.h) < p.y - cy) return i - 1;
     }
-    const d = pageDims();
+    return i;
+  }
+
+  // Keep the pages on screen: no floating "image" drifting off into empty space
+  function clampView() {
+    if (!docState) return;
+    const v = docState.view;
+    const z = v.zoom;
     const ew = effW();
-    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, docState.view.zoom));
+    const cw = docState.maxW * z;
+    const ch = docState.totalH * z;
+    const padTop = 60, padBot = 24, sideM = 12;
+    if (cw <= ew - sideM * 2) v.x = (ew - cw) * 0.5;
+    else v.x = Math.min(sideM, Math.max(ew - sideM - cw, v.x));
+    if (ch <= viewH - padTop - padBot) v.y = padTop + (viewH - padTop - padBot - ch) * 0.5;
+    else v.y = Math.min(padTop, Math.max(viewH - padBot - ch, v.y));
+  }
+
+  function fitPage(idx) {
+    if (!docState) return;
+    const i = Number.isInteger(idx) ? idx : docState.pageIndex;
+    const p = docState.pages[i];
+    if (!p) return;
+    const ew = effW();
+    const padX = 12, padTop = 64, padBot = 24;
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min((ew - padX * 2) / Math.max(10, p.w), (viewH - padTop - padBot) / Math.max(10, p.h))));
     docState.view.zoom = z;
-    docState.view.x = (ew - d.w * z) * 0.5;
-    docState.view.y = (d.h * z <= viewH - 80) ? (56 + (viewH - 72 - d.h * z) * 0.5) : 60;
-    scheduleRender();
-    scheduleHdPatch();
+    docState.view.x = (ew - p.w * z) * 0.5 - p.x * z;
+    docState.view.y = padTop + Math.max(0, (viewH - padTop - padBot - p.h * z) * 0.5) - p.y * z;
+    clampView();
+    afterViewChange();
+  }
+
+  // Jump to a page keeping the current zoom: page top just under the top bar
+  function goToPage(idx) {
+    if (!docState) return;
+    const i = Math.max(0, Math.min(docState.pageCount - 1, Number(idx) || 0));
+    const p = docState.pages[i];
+    const z = docState.view.zoom;
+    if (p.h * z <= viewH - 88) docState.view.y = 56 + (viewH - 72 - p.h * z) * 0.5 - p.y * z;
+    else docState.view.y = 60 - p.y * z;
+    clampView();
+    afterViewChange();
   }
 
   function zoomAt(sx, sy, factor) {
     if (!docState) return;
     const oldZ = docState.view.zoom || 1;
-    const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, oldZ * factor));
+    const newZ = clampZoom(oldZ * factor);
     if (Math.abs(newZ - oldZ) < 1e-9) return;
     const wx = (sx - docState.view.x) / oldZ;
     const wy = (sy - docState.view.y) / oldZ;
     docState.view.zoom = newZ;
     docState.view.x = sx - wx * newZ;
     docState.view.y = sy - wy * newZ;
-    scheduleRender();
-    scheduleHdPatch();
+    clampView();
+    afterViewChange();
   }
 
-  function zoomToPoint(px, py, fontSize) {
+  // px/py are page-local points on page pageIdx
+  function zoomToPoint(pageIdx, px, py, fontSize) {
     if (!docState) return;
-    const d = pageDims();
-    const fitZ = Math.min(effW() / Math.max(10, d.w), viewH / Math.max(10, d.h));
+    const p = docState.pages[pageIdx] || curPage();
+    const fitZ = Math.min(effW() / Math.max(10, p.w), viewH / Math.max(10, p.h));
     const idealZ = fontSize ? Math.max(fitZ * 3.2, Math.min(40, 20 / Math.max(1.2, fontSize))) : Math.max(fitZ * 4, 3.0);
-    docState.view.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, idealZ));
-    docState.view.x = effW() * 0.5 - px * docState.view.zoom;
-    docState.view.y = viewH * 0.5 - py * docState.view.zoom;
+    docState.view.zoom = clampZoom(idealZ);
+    docState.view.x = effW() * 0.5 - (p.x + px) * docState.view.zoom;
+    docState.view.y = viewH * 0.5 - (p.y + py) * docState.view.zoom;
+    clampView();
+    afterViewChange();
+  }
+
+  // Called after every pan / zoom / jump: redraw, refresh page pill, load pages coming into view
+  function afterViewChange() {
     scheduleRender();
     scheduleHdPatch();
+    schedulePageLoads();
+  }
+
+  // Smooth animated zoom (double-tap): applyFn sets the target view; we glide there in ~240 ms.
+  // Zoom moves geometrically around the transform's fixed point, so the content does not swim sideways.
+  function animateViewTo(applyFn) {
+    if (!docState) return;
+    const v = docState.view;
+    if (zoomAnimId) { cancelAnimationFrame(zoomAnimId); zoomAnimId = 0; }
+    const from = { x: v.x, y: v.y, zoom: v.zoom };
+    gestureZooming = true;
+    applyFn();
+    const to = { x: v.x, y: v.y, zoom: v.zoom };
+    v.x = from.x; v.y = from.y; v.zoom = from.zoom;
+    const dz = from.zoom - to.zoom;
+    const fixed = Math.abs(dz) > 1e-6
+      ? { wx: (to.x - from.x) / dz, wy: (to.y - from.y) / dz }
+      : null;
+    const dur = 240;
+    let t0 = 0;
+    const step = (ts) => {
+      if (!docState || docState.view !== v) { zoomAnimId = 0; gestureZooming = false; return; }
+      if (!t0) t0 = ts;
+      const k = Math.min(1, (ts - t0) / dur);
+      const e = 1 - Math.pow(1 - k, 3); // ease-out cubic
+      if (k >= 1) {
+        v.x = to.x; v.y = to.y; v.zoom = to.zoom;
+        zoomAnimId = 0;
+        gestureZooming = false;
+        afterViewChange();
+        return;
+      }
+      const z = from.zoom * Math.pow(to.zoom / from.zoom, e);
+      if (fixed) {
+        // screen = fixedScreen + (world - fixedWorld) * z, with the fixed point of from -> to
+        const fsx = from.x + fixed.wx * from.zoom, fsy = from.y + fixed.wy * from.zoom;
+        v.x = fsx - fixed.wx * z;
+        v.y = fsy - fixed.wy * z;
+      } else {
+        v.x = from.x + (to.x - from.x) * e;
+        v.y = from.y + (to.y - from.y) * e;
+      }
+      v.zoom = z;
+      renderNow();
+      zoomAnimId = requestAnimationFrame(step);
+    };
+    zoomAnimId = requestAnimationFrame(step);
   }
 
   // --- Vector Sheet Backing Cache & Live Spatial Renderer ---
@@ -263,9 +428,9 @@
     }
   }
 
-  function rebuildVectorCache() {
-    if (!docState || !docState.vecPage) return;
-    const vp = docState.vecPage;
+  function rebuildVectorCache(pg) {
+    if (!pg || !pg.vec) return;
+    const vp = pg.vec;
     const maxDim = Math.max(vp.pageW, vp.pageH);
     const sc = Math.min(2.0, Math.max(0.45, 2000 / Math.max(100, maxDim)));
     const cw = Math.max(10, Math.round(vp.pageW * sc));
@@ -343,173 +508,202 @@
     }
     c.restore();
 
-    docState._vecCache = cv;
-    docState._vecCacheScale = sc;
+    pg.cache = cv;
+    pg.cacheScale = sc;
+  }
+
+  // Draw one vector page; v = page-local view {x, y, zoom} (screen = local * zoom + x/y)
+  function drawVectorPage(pg, v) {
+    const vp = pg.vec;
+    if (!pg.cache) rebuildVectorCache(pg);
+    const visMinX = (0 - v.x) / v.zoom;
+    const visMaxX = (viewW - v.x) / v.zoom;
+    const visMinY = (0 - v.y) / v.zoom;
+    const visMaxY = (viewH - v.y) / v.zoom;
+    const cell = vp.gridCell || 20;
+    const gx0 = Math.floor(visMinX / cell), gx1 = Math.floor(visMaxX / cell);
+    const gy0 = Math.floor(visMinY / cell), gy1 = Math.floor(visMaxY / cell);
+    const cellSpan = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+
+    const useFastCache = Boolean(pg.cache && (gestureZooming || (vp.lines.length > 20000 && v.zoom * dpr <= (pg.cacheScale || 0.7) * 1.15)));
+    if (useFastCache) {
+      ctx.save();
+      ctx.translate(v.x, v.y);
+      ctx.scale(v.zoom, v.zoom);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(pg.cache, 0, 0, vp.pageW, vp.pageH);
+      ctx.restore();
+      return;
+    }
+
+    const fBatches = new Map();
+    if (vp.fills && vp.fills.length && vp.fillGrid) {
+      const seenF = new Uint8Array(vp.fills.length);
+      const addF = (idx) => {
+        if (seenF[idx]) return;
+        seenF[idx] = 1;
+        const fl = vp.fills[idx];
+        if (!fl || fl.maxX < visMinX || fl.minX > visMaxX || fl.maxY < visMinY || fl.minY > visMaxY) return;
+        const col = fl.rgbHex || '#000000';
+        const k = `${col}|${fl.rule}|${fl.seam ? 1 : 0}`;
+        let b = fBatches.get(k);
+        if (!b) { b = { col, rule: fl.rule, seam: fl.seam, list: [] }; fBatches.set(k, b); }
+        b.list.push(fl.polys);
+      };
+      const bigF = vp.fillGrid.get('__BIG__');
+      if (bigF) for (let i = 0; i < bigF.length; i++) addF(bigF[i]);
+      if (cellSpan > 4500) { for (let i = 0; i < vp.fills.length; i++) addF(i); }
+      else {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          for (let gy = gy0; gy <= gy1; gy++) {
+            const fb = vp.fillGrid.get(`${gx},${gy}`);
+            if (fb) for (let i = 0; i < fb.length; i++) addF(fb[i]);
+          }
+        }
+      }
+    }
+
+    const seenL = new Uint8Array(vp.lines.length);
+    const lBatches = new Map();
+    const addL = (idx) => {
+      if (seenL[idx]) return;
+      seenL[idx] = 1;
+      const ln = vp.lines[idx];
+      if (!ln || ln.maxX < visMinX || ln.minX > visMaxX || ln.maxY < visMinY || ln.minY > visMaxY) return;
+      let col = ln.rgbHex || '#000000';
+      if (isNearWhite(col)) col = '#334155';
+      const lwPx = ln.lw === 0 ? 0.95 : Math.max(0.75, Math.min(60, ln.lw * v.zoom));
+      const k = `${col}|${lwPx.toFixed(1)}`;
+      let b = lBatches.get(k);
+      if (!b) { b = { col, lw: lwPx / v.zoom, list: [] }; lBatches.set(k, b); }
+      b.list.push(ln.pts);
+    };
+    const bigL = vp.lineGrid.get('__BIG__');
+    if (bigL) for (let i = 0; i < bigL.length; i++) addL(bigL[i]);
+    if (cellSpan > 4500) { for (let i = 0; i < vp.lines.length; i++) addL(i); }
+    else {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gy = gy0; gy <= gy1; gy++) {
+          const lb = vp.lineGrid.get(`${gx},${gy}`);
+          if (lb) for (let i = 0; i < lb.length; i++) addL(lb[i]);
+        }
+      }
+    }
+
+    ctx.save();
+    ctx.translate(v.x, v.y);
+    ctx.scale(v.zoom, v.zoom);
+    // Clip to the page so nothing spills into the gap or the neighbouring page
+    ctx.beginPath();
+    ctx.rect(0, 0, vp.pageW, vp.pageH);
+    ctx.clip();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    fBatches.forEach((b) => {
+      ctx.fillStyle = b.col;
+      if (b.seam) { ctx.strokeStyle = b.col; ctx.lineWidth = 0.6 / v.zoom; }
+      for (let i = 0; i < b.list.length; i++) {
+        const polys = b.list[i];
+        ctx.beginPath();
+        for (let p = 0; p < polys.length; p++) {
+          const pts = polys[p];
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+          ctx.closePath();
+        }
+        ctx.fill(b.rule);
+        if (b.seam) ctx.stroke();
+      }
+    });
+
+    lBatches.forEach((b) => {
+      ctx.strokeStyle = b.col;
+      ctx.lineWidth = b.lw;
+      ctx.beginPath();
+      for (let i = 0; i < b.list.length; i++) {
+        const pts = b.list[i];
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+      }
+      ctx.stroke();
+    });
+
+    if (vp.texts.length) {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      let drawn = 0;
+      const maxTxt = 3500;
+      const drawT = (tx) => {
+        if (drawn >= maxTxt || !tx || tx.hidden) return;
+        if (tx.x < visMinX - 80 || tx.x > visMaxX + 80 || tx.y < visMinY - 80 || tx.y > visMaxY + 80) return;
+        if (tx.fontSize * v.zoom < 3.6) return;
+        let col = tx.rgbHex || '#000000';
+        if (isNearWhite(col)) col = '#1e293b';
+        drawVectorText(ctx, tx, col);
+        drawn++;
+      };
+      if (cellSpan > 4500) { for (let i = 0; i < vp.texts.length && drawn < maxTxt; i++) drawT(vp.texts[i]); }
+      else {
+        for (let gx = gx0 - 1; gx <= gx1 + 1 && drawn < maxTxt; gx++) {
+          for (let gy = gy0 - 1; gy <= gy1 + 1 && drawn < maxTxt; gy++) {
+            const tb = vp.textGrid.get(`${gx},${gy}`);
+            if (tb) for (let i = 0; i < tb.length && drawn < maxTxt; i++) drawT(vp.texts[tb[i]]);
+          }
+        }
+      }
+    }
+    ctx.restore();
   }
 
   function renderNow() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#1e2026';
     ctx.fillRect(0, 0, viewW, viewH);
-    if (!docState) return;
+    if (!docState || !docState.pages) return;
 
-    const d = pageDims();
     const v = docState.view;
+    const [i0, i1] = visiblePageRange();
 
-    // Crisp White Sheet + Shadow
-    ctx.save();
+    // Crisp White Sheets + flat drop shadow (no shadowBlur: it is very slow on phones at high zoom)
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    for (let i = i0; i <= i1; i++) {
+      const p = docState.pages[i];
+      ctx.fillRect(v.x + p.x * v.zoom + 2, v.y + p.y * v.zoom + 3, p.w * v.zoom, p.h * v.zoom);
+    }
     ctx.fillStyle = '#ffffff';
-    ctx.shadowColor = 'rgba(0,0,0,0.48)';
-    ctx.shadowBlur = 14;
-    ctx.fillRect(v.x, v.y, d.w * v.zoom, d.h * v.zoom);
-    ctx.restore();
+    for (let i = i0; i <= i1; i++) {
+      const p = docState.pages[i];
+      ctx.fillRect(v.x + p.x * v.zoom, v.y + p.y * v.zoom, p.w * v.zoom, p.h * v.zoom);
+    }
 
-    if (docState.mode === 'raster' && docState.rasPage) {
-      const rp = docState.rasPage;
-      ctx.save();
-      ctx.translate(v.x, v.y);
-      ctx.scale(v.zoom, v.zoom);
-      ctx.imageSmoothingEnabled = true;
-      if (rp.canvas) ctx.drawImage(rp.canvas, 0, 0, rp.pageW, rp.pageH);
-      if (rp.hdPatch && rp.hdPatch.canvas) {
-        const hp = rp.hdPatch;
-        ctx.drawImage(hp.canvas, hp.minX, hp.minY, hp.maxX - hp.minX, hp.maxY - hp.minY);
-      }
-      ctx.restore();
-    } else if (docState.vecPage) {
-      const vp = docState.vecPage;
-      if (!docState._vecCache) rebuildVectorCache();
-      const visMinX = (0 - v.x) / v.zoom;
-      const visMaxX = (viewW - v.x) / v.zoom;
-      const visMinY = (0 - v.y) / v.zoom;
-      const visMaxY = (viewH - v.y) / v.zoom;
-      const cell = vp.gridCell || 20;
-      const gx0 = Math.floor(visMinX / cell), gx1 = Math.floor(visMaxX / cell);
-      const gy0 = Math.floor(visMinY / cell), gy1 = Math.floor(visMaxY / cell);
-      const cellSpan = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
-
-      const useFastCache = Boolean(docState._vecCache && vp.lines.length > 20000 && v.zoom * dpr <= (docState._vecCacheScale || 0.7) * 1.15);
-      if (useFastCache) {
+    for (let i = i0; i <= i1; i++) {
+      const p = docState.pages[i];
+      const lv = { x: v.x + p.x * v.zoom, y: v.y + p.y * v.zoom, zoom: v.zoom };
+      if (p.ras) {
+        const rp = p.ras;
         ctx.save();
-        ctx.translate(v.x, v.y);
+        ctx.translate(lv.x, lv.y);
         ctx.scale(v.zoom, v.zoom);
         ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(docState._vecCache, 0, 0, vp.pageW, vp.pageH);
+        if (rp.canvas) ctx.drawImage(rp.canvas, 0, 0, p.w, p.h);
+        if (rp.hdPatch && rp.hdPatch.canvas) {
+          const hp = rp.hdPatch;
+          ctx.drawImage(hp.canvas, hp.minX, hp.minY, hp.maxX - hp.minX, hp.maxY - hp.minY);
+        }
         ctx.restore();
+      } else if (p.vec) {
+        drawVectorPage(p, lv);
       } else {
-        const fBatches = new Map();
-        if (vp.fills && vp.fills.length && vp.fillGrid) {
-          const seenF = new Uint8Array(vp.fills.length);
-          const addF = (idx) => {
-            if (seenF[idx]) return;
-            seenF[idx] = 1;
-            const fl = vp.fills[idx];
-            if (!fl || fl.maxX < visMinX || fl.minX > visMaxX || fl.maxY < visMinY || fl.minY > visMaxY) return;
-            const col = fl.rgbHex || '#000000';
-            const k = `${col}|${fl.rule}|${fl.seam ? 1 : 0}`;
-            let b = fBatches.get(k);
-            if (!b) { b = { col, rule: fl.rule, seam: fl.seam, list: [] }; fBatches.set(k, b); }
-            b.list.push(fl.polys);
-          };
-          const bigF = vp.fillGrid.get('__BIG__');
-          if (bigF) for (let i = 0; i < bigF.length; i++) addF(bigF[i]);
-          if (cellSpan > 4500) { for (let i = 0; i < vp.fills.length; i++) addF(i); }
-          else {
-            for (let gx = gx0; gx <= gx1; gx++) {
-              for (let gy = gy0; gy <= gy1; gy++) {
-                const fb = vp.fillGrid.get(`${gx},${gy}`);
-                if (fb) for (let i = 0; i < fb.length; i++) addF(fb[i]);
-              }
-            }
-          }
-        }
-
-        const seenL = new Uint8Array(vp.lines.length);
-        const lBatches = new Map();
-        const addL = (idx) => {
-          if (seenL[idx]) return;
-          seenL[idx] = 1;
-          const ln = vp.lines[idx];
-          if (!ln || ln.maxX < visMinX || ln.minX > visMaxX || ln.maxY < visMinY || ln.minY > visMaxY) return;
-          let col = ln.rgbHex || '#000000';
-          if (isNearWhite(col)) col = '#334155';
-          const lwPx = ln.lw === 0 ? 0.95 : Math.max(0.75, Math.min(60, ln.lw * v.zoom));
-          const k = `${col}|${lwPx.toFixed(1)}`;
-          let b = lBatches.get(k);
-          if (!b) { b = { col, lw: lwPx / v.zoom, list: [] }; lBatches.set(k, b); }
-          b.list.push(ln.pts);
-        };
-        const bigL = vp.lineGrid.get('__BIG__');
-        if (bigL) for (let i = 0; i < bigL.length; i++) addL(bigL[i]);
-        if (cellSpan > 4500) { for (let i = 0; i < vp.lines.length; i++) addL(i); }
-        else {
-          for (let gx = gx0; gx <= gx1; gx++) {
-            for (let gy = gy0; gy <= gy1; gy++) {
-              const lb = vp.lineGrid.get(`${gx},${gy}`);
-              if (lb) for (let i = 0; i < lb.length; i++) addL(lb[i]);
-            }
-          }
-        }
-
+        // Not loaded yet: quiet page number in the middle of the blank sheet
+        const fs = Math.max(11, Math.min(22, p.w * v.zoom * 0.05));
         ctx.save();
-        ctx.translate(v.x, v.y);
-        ctx.scale(v.zoom, v.zoom);
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-
-        fBatches.forEach((b) => {
-          ctx.fillStyle = b.col;
-          if (b.seam) { ctx.strokeStyle = b.col; ctx.lineWidth = 0.6 / v.zoom; }
-          for (let i = 0; i < b.list.length; i++) {
-            const polys = b.list[i];
-            ctx.beginPath();
-            for (let p = 0; p < polys.length; p++) {
-              const pts = polys[p];
-              ctx.moveTo(pts[0].x, pts[0].y);
-              for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
-              ctx.closePath();
-            }
-            ctx.fill(b.rule);
-            if (b.seam) ctx.stroke();
-          }
-        });
-
-        lBatches.forEach((b) => {
-          ctx.strokeStyle = b.col;
-          ctx.lineWidth = b.lw;
-          ctx.beginPath();
-          for (let i = 0; i < b.list.length; i++) {
-            const pts = b.list[i];
-            ctx.moveTo(pts[0].x, pts[0].y);
-            for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
-          }
-          ctx.stroke();
-        });
-
-        if (vp.texts.length) {
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'alphabetic';
-          let drawn = 0;
-          const maxTxt = 3500;
-          const drawT = (tx) => {
-            if (drawn >= maxTxt || !tx || tx.hidden) return;
-            if (tx.x < visMinX - 80 || tx.x > visMaxX + 80 || tx.y < visMinY - 80 || tx.y > visMaxY + 80) return;
-            if (tx.fontSize * v.zoom < 3.6) return;
-            let col = tx.rgbHex || '#000000';
-            if (isNearWhite(col)) col = '#1e293b';
-            drawVectorText(ctx, tx, col);
-            drawn++;
-          };
-          if (cellSpan > 4500) { for (let i = 0; i < vp.texts.length && drawn < maxTxt; i++) drawT(vp.texts[i]); }
-          else {
-            for (let gx = gx0 - 1; gx <= gx1 + 1 && drawn < maxTxt; gx++) {
-              for (let gy = gy0 - 1; gy <= gy1 + 1 && drawn < maxTxt; gy++) {
-                const tb = vp.textGrid.get(`${gx},${gy}`);
-                if (tb) for (let i = 0; i < tb.length && drawn < maxTxt; i++) drawT(vp.texts[tb[i]]);
-              }
-            }
-          }
-        }
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = `600 ${fs.toFixed(0)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const cy = Math.max(lv.y + fs, Math.min(lv.y + p.h * v.zoom - fs, viewH * 0.5));
+        ctx.fillText(`${tr('pageLbl')} ${i + 1}`, lv.x + p.w * v.zoom * 0.5, cy);
         ctx.restore();
       }
     }
@@ -517,11 +711,13 @@
     // Search Highlight & Pulsing Pinpoint Ring (Works in BOTH Vector & Raster!)
     if (docState.searchMatches && docState.searchMatches.length) {
       const pulse = (Date.now() % 1100) / 1100;
+      const mp = docState.pages[docState.searchPage] || docState.pages[0];
+      const ox = v.x + mp.x * v.zoom, oy = v.y + mp.y * v.zoom;
       ctx.save();
       for (let i = 0; i < docState.searchMatches.length; i++) {
         const m = docState.searchMatches[i];
-        const sx = m.x * v.zoom + v.x;
-        const sy = m.y * v.zoom + v.y;
+        const sx = m.x * v.zoom + ox;
+        const sy = m.y * v.zoom + oy;
         if (sx < -80 || sx > viewW + 80 || sy < -80 || sy > viewH + 80) continue;
         const isCur = i === docState.searchIdx;
         const bw = Math.max(26, (m.text.length * (m.fontSize || 8) * 0.62) * v.zoom + 10);
@@ -540,6 +736,14 @@
       }
       ctx.restore();
     }
+
+    // Current page follows the scroll: update page pill + scrollbar thumb
+    const ci = centerPageIndex();
+    if (ci !== docState.pageIndex) {
+      docState.pageIndex = ci;
+      if (!$('mPagePill').classList.contains('hidden')) $('mPagePill').textContent = pillText(ci);
+    }
+    if (!scrubDraggingNow) updateScrollbar();
   }
 
   function scheduleRender() {
@@ -564,23 +768,159 @@
 
   function scheduleHdPatch() {
     clearTimeout(hdTimer);
-    if (!docState || docState.mode !== 'raster' || !docState.rasPage || !RasterEngine) return;
+    if (!docState || !docState.pages || !RasterEngine) return;
     const snap = docState;
     hdTimer = setTimeout(async () => {
-      if (!docState || docState !== snap || docState.mode !== 'raster' || !docState.rasPage) return;
-      const v = docState.view;
-      const rect = {
-        minX: (0 - v.x) / v.zoom,
-        maxX: (viewW - v.x) / v.zoom,
-        minY: (0 - v.y) / v.zoom,
-        maxY: (viewH - v.y) / v.zoom
-      };
-      const patch = await RasterEngine.renderHdViewportPatch(docState.rasPage, rect, viewW, viewH, v.zoom, dpr);
-      if (patch && docState === snap && docState.rasPage) {
-        docState.rasPage.hdPatch = patch;
-        scheduleRender();
+      if (docState !== snap || gestureZooming || flingId) return;
+      const [i0, i1] = visiblePageRange();
+      for (let i = i0; i <= i1; i++) {
+        const p = snap.pages[i];
+        if (!p || !p.ras) continue;
+        const rp = p.ras;
+        const v = snap.view;
+        const lx = v.x + p.x * v.zoom, ly = v.y + p.y * v.zoom;
+        const rect = {
+          minX: (0 - lx) / v.zoom,
+          maxX: (viewW - lx) / v.zoom,
+          minY: (0 - ly) / v.zoom,
+          maxY: (viewH - ly) / v.zoom
+        };
+        const patch = await RasterEngine.renderHdViewportPatch(rp, rect, viewW, viewH, v.zoom, dpr);
+        if (docState !== snap) return;
+        if (patch && p.ras === rp) {
+          rp.hdPatch = patch;
+          scheduleRender();
+        }
       }
     }, 150);
+  }
+
+  // --- Lazy Page Loading (only pages on / near the screen are parsed; far pages are freed) ---
+  let loadTimer = 0, pumping = false;
+
+  // A page's real size can differ from the first guess: re-stack pages without moving what is on screen
+  function setPageSize(d, i, w, h) {
+    const p = d.pages[i];
+    if (!p || (Math.abs(p.w - w) < 0.5 && Math.abs(p.h - h) < 0.5)) return;
+    const a = d.pages[d.pageIndex] || p;
+    const z = d.view.zoom;
+    const ax = d.view.x + a.x * z, ay = d.view.y + a.y * z;
+    p.w = w; p.h = h;
+    layoutPages(d);
+    d.view.x = ax - a.x * z;
+    d.view.y = ay - a.y * z;
+  }
+
+  async function loadPageData(d, i) {
+    const p = d.pages[i];
+    if (!p || p.vec || p.ras || p.loading || p.failed) return;
+    p.loading = true;
+    try {
+      let vec = null;
+      const auto = !d.modeDecided;
+      if ((auto || d.mode === 'vector') && d.vecDoc && VectorEngine) {
+        const vp = await VectorEngine.buildVectorPage(d.vecDoc, i);
+        if (docState !== d) return;
+        if (vp && vp.ok) vec = vp;
+      }
+      if (auto) {
+        d.mode = (vec && vec.isRichVector && vec.imageCount === 0) ? 'vector' : 'raster';
+        d.modeDecided = true;
+      }
+      if (d.mode === 'vector' && vec) {
+        p.vec = vec;
+        setPageSize(d, i, vec.pageW, vec.pageH);
+        rebuildVectorCache(p);
+      } else {
+        if (!d.rasDoc && RasterEngine) {
+          try { d.rasDoc = await RasterEngine.openDocument(d.bytes); } catch (_) {}
+          if (docState !== d) return;
+        }
+        if (d.rasDoc && i < (d.rasDoc.numPages || 0)) {
+          const rp = await RasterEngine.renderBasePage(d.rasDoc, i);
+          if (docState !== d) { try { rp.page.cleanup(); } catch (_) {} return; }
+          p.ras = rp;
+          if (vec) p.vecTexts = vec.texts;
+          setPageSize(d, i, rp.pageW, rp.pageH);
+        } else if (vec) {
+          p.vec = vec;
+          setPageSize(d, i, vec.pageW, vec.pageH);
+          rebuildVectorCache(p);
+        } else {
+          p.failed = true;
+        }
+      }
+      if (p.vec || p.ras) d.loaded.add(i);
+    } catch (_) {
+      p.failed = true;
+    } finally {
+      p.loading = false;
+    }
+  }
+
+  function freePage(p) {
+    if (p.ras) {
+      try { if (p.ras._activeRenderTask) p.ras._activeRenderTask.cancel(); } catch (_) {}
+      try { p.ras.page.cleanup(); } catch (_) {}
+    }
+    p.vec = null; p.ras = null; p.cache = null; p.vecTexts = null;
+  }
+
+  function evictFarPages(d) {
+    const [i0, i1] = visiblePageRange();
+    const lo = Math.min(i0, d.pageIndex - KEEP_RADIUS);
+    const hi = Math.max(i1, d.pageIndex + KEEP_RADIUS);
+    d.loaded.forEach((i) => {
+      if (i < lo || i > hi) {
+        if (i === d.searchPage && d.searchMatches && d.searchMatches.length) return;
+        freePage(d.pages[i]);
+        d.loaded.delete(i);
+      }
+    });
+  }
+
+  // Throttled (not debounced): pages keep loading while the finger is still scrolling
+  function schedulePageLoads() {
+    if (loadTimer || gestureZooming || flingSpeed > 1.2) return;
+    loadTimer = setTimeout(() => { loadTimer = 0; pumpPageLoads(); }, 60);
+  }
+
+  async function pumpPageLoads() {
+    if (pumping || !docState || !docState.pages) return;
+    pumping = true;
+    const d = docState;
+    try {
+      for (;;) {
+        if (docState !== d) break;
+        // A pinch / zoom animation / fast fling started: stop parsing, the gesture end restarts loading
+        if (gestureZooming || flingSpeed > 1.2) break;
+        const n = d.pages.length;
+        const [i0, i1] = visiblePageRange();
+        const c = centerPageIndex();
+        const want = [];
+        for (let i = i0; i <= i1; i++) want.push(i);
+        if (i0 > 0) want.push(i0 - 1);
+        if (i1 < n - 1) want.push(i1 + 1);
+        want.sort((a, b) => Math.abs(a - c) - Math.abs(b - c));
+        const next = want.slice(0, MAX_LOAD_AHEAD).find((i) => {
+          const p = d.pages[i];
+          return !p.vec && !p.ras && !p.loading && !p.failed;
+        });
+        if (next === undefined) break;
+        await loadPageData(d, next);
+        if (docState !== d) break;
+        clampView();
+        scheduleRender();
+        // Give touch events a turn between heavy page parses
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      if (docState === d) {
+        evictFarPages(d);
+        scheduleHdPatch();
+      }
+    } finally {
+      pumping = false;
+    }
   }
 
   // --- Splash Lifecycle (ALWAYS plays full 1.6s, waits if incoming PDF still loading, NEVER flashes Recent!) ---
@@ -668,18 +1008,27 @@
     }
   }
 
+  // overrideIdx: page being scrubbed to; otherwise the thumb follows the continuous scroll position
   function updateScrollbar(overrideIdx) {
     const bar = $('mScrollbar'), track = $('mScrollTrack'), thumb = $('mScrollThumb');
-    if (!docState || (docState.pageCount || 1) <= 1) {
+    if (!docState || !docState.pages || (docState.pageCount || 1) <= 1) {
       bar.classList.add('hidden');
       return;
     }
     bar.classList.remove('hidden');
     const n = docState.pageCount;
-    const idx = Math.max(0, Math.min(n - 1, overrideIdx !== undefined ? overrideIdx : docState.pageIndex));
     const trackH = Math.max(80, track.clientHeight || (viewH - 90));
     const thumbH = Math.max(34, Math.min(84, Math.round(trackH / Math.max(1, n * 0.14))));
-    const topPx = Math.round((idx / Math.max(1, n - 1)) * Math.max(0, trackH - thumbH));
+    let frac;
+    if (overrideIdx !== undefined) {
+      frac = Math.max(0, Math.min(n - 1, overrideIdx)) / Math.max(1, n - 1);
+    } else {
+      const v = docState.view;
+      const visH = viewH / v.zoom;
+      const range = Math.max(1, docState.totalH - visH);
+      frac = Math.max(0, Math.min(1, ((0 - v.y) / v.zoom) / range));
+    }
+    const topPx = Math.round(frac * Math.max(0, trackH - thumbH));
     thumb.style.height = `${thumbH}px`;
     thumb.style.top = `${topPx}px`;
   }
@@ -712,7 +1061,7 @@
     setBusy(true, tr('loading'));
   }
 
-  // --- PDF Open & Page Loading ---
+  // --- PDF Open (all pages laid out at once; content loads lazily as you scroll) ---
   async function openPdfBytes(name, uint8Bytes, androidPdfId) {
     showOpeningCanvas(name || 'Document.pdf');
     // Yield 1 frame so the viewer canvas + "Opening file…" spinner paint immediately before heavy parsing!
@@ -725,35 +1074,63 @@
         pageIndex: 0,
         pageCount: 1,
         mode: 'vector',
+        modeDecided: false,
         vecDoc: null,
-        vecPage: null,
         rasDoc: null,
-        rasPage: null,
-        _vecCache: null,
-        _loadSeq: 0,
+        pages: [],
+        loaded: new Set(),
+        maxW: 595,
+        totalH: 842,
+        gap: 12,
         view: { x: 0, y: 0, zoom: 1.0 },
         searchMatches: [],
-        searchIdx: 0
+        searchIdx: 0,
+        searchPage: 0
       };
+      let sizes = [];
       const vInfo = VectorEngine ? await VectorEngine.inspectPdfBytes(uint8Bytes) : { ok: false };
-      if (vInfo.ok) { next.vecDoc = vInfo.doc; next.pageCount = vInfo.pageCount; }
-      else if (RasterEngine) {
+      if (vInfo.ok && vInfo.pageCount > 0) {
+        next.vecDoc = vInfo.doc;
+        next.pageCount = vInfo.pageCount;
+        sizes = vInfo.pages.map((p) => {
+          const swap = p.rotate === 90 || p.rotate === 270;
+          const w = Math.max(10, p.widthPt || 595), h = Math.max(10, p.heightPt || 842);
+          return swap ? { w: h, h: w } : { w, h };
+        });
+      } else if (RasterEngine) {
         try {
           next.rasDoc = await RasterEngine.openDocument(uint8Bytes);
-          if (next.rasDoc && next.rasDoc.numPages) next.pageCount = Math.max(next.pageCount, next.rasDoc.numPages);
+          if (next.rasDoc && next.rasDoc.numPages) {
+            next.pageCount = next.rasDoc.numPages;
+            // First guess for every page = page 1's size; real sizes are fixed as pages load
+            const p1 = await next.rasDoc.getPage(1);
+            const vp1 = p1.getViewport({ scale: 1.0 });
+            sizes = new Array(next.pageCount).fill(0).map(() => ({ w: vp1.width, h: vp1.height }));
+          }
         } catch (_) {}
       }
-      if (!next.vecDoc && !next.rasDoc) {
+      if ((!next.vecDoc && !next.rasDoc) || !sizes.length) {
         setBusy(false);
         syncUi();
         showToast(tr('invalidPdf'));
         return;
       }
+      next.pages = sizes.map((s) => ({
+        w: s.w, h: s.h, x: 0, y: 0,
+        vec: null, ras: null, cache: null, cacheScale: 0, vecTexts: null,
+        loading: false, failed: false
+      }));
+      layoutPages(next);
+      if (docState && docState.pages) docState.pages.forEach(freePage);
       docState = next;
       immersive = false;
       setSearchOpen(false);
       setDrawerOpen(false);
-      await loadPage(0, true, false);
+      resizeCanvas(false);
+      await loadPageData(next, 0);
+      if (docState !== next) return;
+      fitPage(0);
+      syncUi();
       setBusy(false);
     } catch (err) {
       setBusy(false);
@@ -762,71 +1139,19 @@
     }
   }
 
-  async function loadPage(pageIdx, autoPickMode, preserveZoom) {
-    if (!docState) return;
-    const d = docState;
-    const pIdx = Math.max(0, Math.min((d.pageCount || 1) - 1, Number(pageIdx) || 0));
-    const mySeq = (d._loadSeq || 0) + 1;
-    d._loadSeq = mySeq;
-    d.pageIndex = pIdx;
-    d.searchMatches = [];
-    d.searchIdx = 0;
-    d.vecPage = null;
-    d.rasPage = null;
-    d._vecCache = null;
-
-    if (!autoPickMode) setBusy(true, `${tr('pageLbl')} ${pIdx + 1}/${d.pageCount}…`);
-    updateScrollbar(pIdx);
-
-    let vecOk = false;
-    if ((autoPickMode || d.mode === 'vector') && d.vecDoc && VectorEngine) {
-      const vp = await VectorEngine.buildVectorPage(d.vecDoc, pIdx);
-      if (d._loadSeq !== mySeq) return;
-      if (vp && vp.ok) { d.vecPage = vp; vecOk = true; }
-    }
-
-    if (autoPickMode) {
-      const vp = d.vecPage;
-      d.mode = (vecOk && vp && vp.isRichVector && vp.imageCount === 0) ? 'vector' : 'raster';
-    }
-
-    if (d.mode === 'raster' && RasterEngine) {
-      if (!d.rasDoc) {
-        try { d.rasDoc = await RasterEngine.openDocument(d.bytes); } catch (_) {}
-        if (d._loadSeq !== mySeq) return;
-      }
-      if (d.rasDoc) {
-        if (d.rasDoc.numPages) d.pageCount = Math.max(d.pageCount, d.rasDoc.numPages);
-        const rp = await RasterEngine.renderBasePage(d.rasDoc, pIdx);
-        if (d._loadSeq !== mySeq) return;
-        d.rasPage = rp;
-      } else if (d.vecPage) {
-        d.mode = 'vector';
-        rebuildVectorCache();
-      }
-    } else if (d.mode === 'vector' && d.vecPage) {
-      rebuildVectorCache();
-    }
-
-    if (d._loadSeq !== mySeq) return;
-    resizeCanvas(false);
-    if (preserveZoom) centerLockPage(true);
-    else fitPage();
-    syncUi();
-    setBusy(false);
-  }
-
-  // --- Full Vector & Raster Search ---
+  // --- Full Vector & Raster Search (current page) ---
   function runSearch(q) {
-    if (!docState || !q.trim()) {
+    if (!docState || !docState.pages || !q.trim()) {
       if (docState) { docState.searchMatches = []; docState.searchIdx = 0; }
       $('mSearchCount').textContent = '';
       scheduleRender(); ensurePulseLoop();
       return;
     }
-    const pool = (docState.mode === 'vector' && docState.vecPage && docState.vecPage.texts.length)
-      ? docState.vecPage.texts
-      : ((docState.rasPage && docState.rasPage.texts) || (docState.vecPage && docState.vecPage.texts) || []);
+    const p = curPage();
+    const pool = (docState.mode === 'vector' && p.vec && p.vec.texts.length)
+      ? p.vec.texts
+      : ((p.ras && p.ras.texts) || p.vecTexts || (p.vec && p.vec.texts) || []);
+    docState.searchPage = docState.pageIndex;
     docState.searchMatches = VectorEngine.searchTexts(pool, q, 150);
     docState.searchIdx = 0;
     $('mSearchCount').textContent = docState.searchMatches.length ? `1/${docState.searchMatches.length}` : '0/0';
@@ -840,7 +1165,7 @@
     docState.searchIdx = ((idx % n) + n) % n;
     $('mSearchCount').textContent = `${docState.searchIdx + 1}/${n}`;
     const m = docState.searchMatches[docState.searchIdx];
-    zoomToPoint(m.x, m.y, m.fontSize);
+    zoomToPoint(docState.searchPage, m.x, m.y, m.fontSize);
     ensurePulseLoop();
   }
 
@@ -856,7 +1181,7 @@
       canvas.style.width = viewW + 'px';
       canvas.style.height = viewH + 'px';
     }
-    if (doRender) { updateScrollbar(); scheduleRender(); }
+    if (doRender) { if (docState && docState.pages) clampView(); updateScrollbar(); scheduleRender(); }
   }
 
   function triggerOpenPdf() {
@@ -923,7 +1248,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.5';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.6';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -980,7 +1305,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.5').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.6').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1008,7 +1333,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.5', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.6', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -1051,7 +1376,7 @@
       closeJump();
       if (Number.isFinite(n)) {
         const idx = Math.max(0, Math.min(docState.pageCount - 1, n - 1));
-        if (idx !== docState.pageIndex) loadPage(idx, false, true);
+        if (idx !== docState.pageIndex) goToPage(idx);
       }
     };
     $('mJumpCancel').addEventListener('click', closeJump);
@@ -1059,14 +1384,69 @@
     $('mJumpInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); goJump(); } });
     $('mJumpSheet').addEventListener('click', (e) => { if (e.target === $('mJumpSheet')) closeJump(); });
 
-    // 60 FPS Touch Gestures (Pinch-to-Zoom, 1-Finger Pan, Double-Tap Zoom/Fit, Single-Tap Immersive)
+    // 60 FPS Touch Gestures (Pinch-to-Zoom, 1-Finger Scroll with fling, Double-Tap Zoom/Fit, Single-Tap Immersive)
     let panning = false, pinching = false;
-    let sx0 = 0, sy0 = 0, vx0 = 0, vy0 = 0;
+    let sx0 = 0, sy0 = 0, lastX = 0, lastY = 0;
     let pDist0 = 0, pZoom0 = 1, pWx = 0, pWy = 0;
     let lastTapTs = 0, lastTapX = 0, lastTapY = 0;
+    let samples = [];
+    let curVx = 0, curVy = 0, stopTs = 0;
+    const MAX_FLING = 30; // px/ms
+    // Fast swipes get a boost and less friction (strong flick ≈ 20+ pages at fit zoom);
+    // slow swipes stay unchanged so reading-speed scrolling stays easy to control.
+    const flingBoost = (v) => (v <= 2 ? v : v * (1 + (v - 2) / 6));
+    const flingFriction = (sp) => 0.0019 - 0.0012 * Math.min(1, Math.max(0, (sp - 1) / 4)); // per ms
+
+    const stopFling = () => {
+      if (flingId) {
+        cancelAnimationFrame(flingId); flingId = 0;
+        stopTs = Date.now();   // remember the speed: a new swipe in the same direction adds to it
+      } else {
+        curVx = 0; curVy = 0;
+      }
+      flingSpeed = 0;
+      setFlingGlow(false);
+    };
+    const startFling = (vx, vy) => {
+      const sp0 = Math.hypot(vx, vy);
+      if (sp0 > 0) { const b = flingBoost(sp0) / sp0; vx *= b; vy *= b; }
+      if (Date.now() - stopTs < 350 && (vx * curVx + vy * curVy) > 0) { vx += curVx; vy += curVy; }
+      const sp = Math.hypot(vx, vy);
+      if (sp > MAX_FLING) { vx *= MAX_FLING / sp; vy *= MAX_FLING / sp; }
+      if (flingId) cancelAnimationFrame(flingId);
+      let last = 0;
+      const step = (ts) => {
+        if (!docState) { flingId = 0; return; }
+        const dt = last ? Math.min(40, ts - last) : 16;
+        last = ts;
+        const v = docState.view;
+        const wantX = v.x + vx * dt, wantY = v.y + vy * dt;
+        v.x = wantX; v.y = wantY;
+        clampView();
+        if (Math.abs(v.x - wantX) > 0.5) vx = 0;   // hit a side edge
+        if (Math.abs(v.y - wantY) > 0.5) vy = 0;   // hit the first / last page
+        const decay = Math.exp(-flingFriction(Math.hypot(vx, vy)) * dt);
+        vx *= decay; vy *= decay;
+        curVx = vx; curVy = vy;
+        flingSpeed = Math.hypot(vx, vy);
+        setFlingGlow(flingSpeed > 1.5);
+        renderNow();
+        schedulePageLoads();
+        if (flingSpeed < 0.03) {
+          flingId = 0; flingSpeed = 0; curVx = 0; curVy = 0;
+          setFlingGlow(false);
+          schedulePageLoads(); scheduleHdPatch();
+          return;
+        }
+        flingId = requestAnimationFrame(step);
+      };
+      flingId = requestAnimationFrame(step);
+    };
 
     canvas.addEventListener('touchstart', (e) => {
       if (!docState) return;
+      stopFling();
+      if (zoomAnimId) { cancelAnimationFrame(zoomAnimId); zoomAnimId = 0; gestureZooming = false; }
       if (e.touches.length === 1) {
         e.preventDefault();
         const t = e.touches[0];
@@ -1074,19 +1454,23 @@
         if (now - lastTapTs < 300 && Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 28) {
           clearTimeout(singleTapTimer);
           lastTapTs = 0;
+          panning = false;
           const d = pageDims();
           const fitZ = Math.min((effW() - 24) / Math.max(10, d.w), (viewH - 88) / Math.max(10, d.h));
-          if (docState.view.zoom > fitZ * 1.45) fitPage();
-          else zoomAt(t.clientX, t.clientY, (fitZ * 2.6) / Math.max(0.05, docState.view.zoom));
+          const tx = t.clientX, ty = t.clientY;
+          if (docState.view.zoom > fitZ * 1.45) animateViewTo(() => fitPage());
+          else animateViewTo(() => zoomAt(tx, ty, (fitZ * 2.6) / Math.max(0.05, docState.view.zoom)));
           return;
         }
         lastTapTs = now; lastTapX = t.clientX; lastTapY = t.clientY;
         pinching = false; panning = true;
         sx0 = t.clientX; sy0 = t.clientY;
-        vx0 = docState.view.x; vy0 = docState.view.y;
+        lastX = t.clientX; lastY = t.clientY;
+        samples = [{ t: now, x: t.clientX, y: t.clientY }];
       } else if (e.touches.length >= 2) {
         e.preventDefault();
         panning = false; pinching = true;
+        gestureZooming = true;
         const a = e.touches[0], b = e.touches[1];
         const mx = (a.clientX + b.clientX) * 0.5, my = (a.clientY + b.clientY) * 0.5;
         pDist0 = Math.max(10, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
@@ -1103,21 +1487,30 @@
         const a = e.touches[0], b = e.touches[1];
         const mx = (a.clientX + b.clientX) * 0.5, my = (a.clientY + b.clientY) * 0.5;
         const dist = Math.max(10, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
-        const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pZoom0 * (dist / pDist0)));
+        const newZ = clampZoom(pZoom0 * (dist / pDist0));
         docState.view.zoom = newZ;
         docState.view.x = mx - pWx * newZ;
         docState.view.y = my - pWy * newZ;
+        clampView();
         scheduleRender();
       } else if (panning && e.touches.length === 1) {
         e.preventDefault();
         const t = e.touches[0];
-        docState.view.x = vx0 + (t.clientX - sx0);
-        docState.view.y = vy0 + (t.clientY - sy0);
+        // Incremental move + clamp: reversing direction at an edge responds at once
+        docState.view.x += t.clientX - lastX;
+        docState.view.y += t.clientY - lastY;
+        lastX = t.clientX; lastY = t.clientY;
+        clampView();
+        const now = Date.now();
+        samples.push({ t: now, x: t.clientX, y: t.clientY });
+        while (samples.length > 2 && now - samples[0].t > 100) samples.shift();
         scheduleRender();
+        schedulePageLoads();
       }
     }, { passive: false });
 
     const endTouch = (e) => {
+      let flung = false;
       if (panning && !pinching && e && e.changedTouches && e.changedTouches.length === 1) {
         const ct = e.changedTouches[0];
         if (Math.hypot(ct.clientX - sx0, ct.clientY - sy0) < 9) {
@@ -1128,11 +1521,23 @@
               syncUi();
             }
           }, 270);
+        } else if (samples.length >= 2) {
+          const now = Date.now();
+          const s0 = samples[0], s1 = samples[samples.length - 1];
+          const dt = Math.max(1, s1.t - s0.t);
+          if (now - s1.t < 80) {
+            const vx = (s1.x - s0.x) / dt, vy = (s1.y - s0.y) / dt;
+            if (Math.hypot(vx, vy) > 0.25) { startFling(vx, vy); flung = true; }
+          }
         }
       }
       if (panning || pinching) {
         panning = false; pinching = false;
-        scheduleRender(); scheduleHdPatch();
+        gestureZooming = false;
+        if (docState) clampView();
+        scheduleRender();
+        schedulePageLoads();
+        if (!flung) scheduleHdPatch();
       }
     };
     canvas.addEventListener('touchend', endTouch, { passive: true });
@@ -1140,46 +1545,45 @@
 
     // Right-Edge Multi-Page Touch Scrub Bar
     const track = $('mScrollTrack'), thumb = $('mScrollThumb'), tip = $('mScrollTip');
-    let scrubDragging = false, scrubIdx = 0, scrubTimer = 0;
+    let scrubIdx = 0;
     const idxFromY = (cy) => {
       const r = track.getBoundingClientRect();
       const th = thumb.offsetHeight || 40;
       const frac = Math.max(0, Math.min(1, (cy - r.top - th * 0.5) / Math.max(1, r.height - th)));
       return Math.round(frac * Math.max(0, (docState.pageCount || 1) - 1));
     };
-    const showTip = (idx) => {
-      tip.textContent = `${tr('pageLbl')} ${idx + 1} / ${docState.pageCount}`;
-      tip.style.top = `${Math.max(4, Math.min((track.clientHeight || 300) - 28, parseFloat(thumb.style.top) || 0))}px`;
-      tip.classList.remove('hidden');
+    const pill = $('mPagePill');
+    const scrubTo = (cy) => {
+      scrubIdx = idxFromY(cy);
+      goToPage(scrubIdx);
+      updateScrollbar(scrubIdx);
+      pill.textContent = pillText(scrubIdx);
     };
     track.addEventListener('touchstart', (e) => {
       if (!docState || docState.pageCount <= 1 || !e.touches.length) return;
       e.preventDefault();
-      scrubDragging = true;
+      stopFling();
+      scrubDraggingNow = true;
       thumb.classList.add('dragging');
-      scrubIdx = idxFromY(e.touches[0].clientY);
-      updateScrollbar(scrubIdx);
-      showTip(scrubIdx);
+      pill.classList.add('scrubbing');
+      scrubTo(e.touches[0].clientY);
     }, { passive: false });
     track.addEventListener('touchmove', (e) => {
-      if (!scrubDragging || !docState || !e.touches.length) return;
+      if (!scrubDraggingNow || !docState || !e.touches.length) return;
       e.preventDefault();
-      scrubIdx = idxFromY(e.touches[0].clientY);
-      updateScrollbar(scrubIdx);
-      showTip(scrubIdx);
-      clearTimeout(scrubTimer);
-      scrubTimer = setTimeout(() => {
-        if (docState && docState.pageIndex !== scrubIdx) loadPage(scrubIdx, false, true);
-      }, 130);
+      scrubTo(e.touches[0].clientY);
     }, { passive: false });
-    track.addEventListener('touchend', () => {
-      if (!scrubDragging) return;
-      scrubDragging = false;
-      clearTimeout(scrubTimer);
+    const endScrub = () => {
+      if (!scrubDraggingNow) return;
+      scrubDraggingNow = false;
       thumb.classList.remove('dragging');
+      pill.classList.remove('scrubbing');
       tip.classList.add('hidden');
-      if (docState && docState.pageIndex !== scrubIdx) loadPage(scrubIdx, false, true);
-    }, { passive: true });
+      pill.textContent = pillText(docState ? docState.pageIndex : 0);
+      updateScrollbar();
+    };
+    track.addEventListener('touchend', endScrub, { passive: true });
+    track.addEventListener('touchcancel', endScrub, { passive: true });
   }
 
   // --- Android Native Bridge Callbacks ---
