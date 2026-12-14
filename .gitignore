@@ -12,6 +12,7 @@ android/app/src/main/assets/www/
 android/local.properties
 android/*.jks
 android/*.keystore
+android/keystore.properties
 HANDOVER.md
 *.log
 .DS_Store

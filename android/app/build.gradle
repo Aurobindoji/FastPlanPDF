@@ -15,14 +15,29 @@ android {
         versionName '1.1.7'
     }
 
+    // Release signing: the keystore and its passwords never live in the repo.
+    // Put them in android/keystore.properties (git-ignored):
+    //   storeFile=fastplanpdf-release.jks
+    //   storePassword=...
+    //   keyAlias=...
+    //   keyPassword=...
+    // or set FP_KS_FILE / FP_KS_PASS / FP_KEY_ALIAS / FP_KEY_PASS.
+    // Without them the release APK is signed with the debug key.
+    def ksProps = new Properties()
+    def ksPropsFile = rootProject.file('keystore.properties')
+    if (ksPropsFile.exists()) ksPropsFile.withInputStream { ksProps.load(it) }
+    def ksVal = { String prop, String env -> System.getenv(env) ?: ksProps.getProperty(prop) }
+    def ksPath = ksVal('storeFile', 'FP_KS_FILE')
+    def ksFile = ksPath ? rootProject.file(ksPath) : null
+    def hasReleaseKey = ksFile != null && ksFile.exists() && ksVal('storePassword', 'FP_KS_PASS') && ksVal('keyAlias', 'FP_KEY_ALIAS') && ksVal('keyPassword', 'FP_KEY_PASS')
+
     signingConfigs {
         release {
-            def ksFile = file('../fastplanpdf-release.jks')
-            if (ksFile.exists()) {
+            if (hasReleaseKey) {
                 storeFile ksFile
-                storePassword System.getenv('FP_KS_PASS') ?: 'fastplanpdf2026'
-                keyAlias System.getenv('FP_KEY_ALIAS') ?: 'fastplanpdf'
-                keyPassword System.getenv('FP_KEY_PASS') ?: 'fastplanpdf2026'
+                storePassword ksVal('storePassword', 'FP_KS_PASS')
+                keyAlias ksVal('keyAlias', 'FP_KEY_ALIAS')
+                keyPassword ksVal('keyPassword', 'FP_KEY_PASS')
             }
         }
     }
@@ -31,10 +46,10 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            def ksFile = file('../fastplanpdf-release.jks')
-            if (ksFile.exists()) {
+            if (hasReleaseKey) {
                 signingConfig signingConfigs.release
             } else {
+                logger.warn('FastPlanPDF: no release keystore settings found, signing release APK with the debug key')
                 signingConfig signingConfigs.debug
             }
         }
