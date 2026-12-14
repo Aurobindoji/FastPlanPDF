@@ -24,6 +24,7 @@
     activePanel: 'thumbs', // 'thumbs' | 'layers' | 'bookmarks' | 'attach' | 'info' | 'annotate' | 'sign' | 'settings'
     showMinimap: true,
     measureActive: false,
+    pageLocked: false,
     rafId: 0,
     hdTimer: 0,
     animId: 0
@@ -179,11 +180,20 @@
     const oldZ = tab.view.zoom || 1;
     const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, oldZ * factor));
     if (Math.abs(newZ - oldZ) < 1e-9) return;
-    const wx = (sx - tab.view.x) / oldZ;
-    const wy = (sy - tab.view.y) / oldZ;
-    tab.view.zoom = newZ;
-    tab.view.x = sx - wx * newZ;
-    tab.view.y = sy - wy * newZ;
+    if (state.pageLocked) {
+      const d = pageDims(tab);
+      const ew = effStageW(tab);
+      const wy = (sy - tab.view.y) / oldZ;
+      tab.view.zoom = newZ;
+      tab.view.x = (ew - d.w * newZ) * 0.5;
+      tab.view.y = (d.h * newZ <= viewH - 24) ? (viewH - d.h * newZ) * 0.5 : (sy - wy * newZ);
+    } else {
+      const wx = (sx - tab.view.x) / oldZ;
+      const wy = (sy - tab.view.y) / oldZ;
+      tab.view.zoom = newZ;
+      tab.view.x = sx - wx * newZ;
+      tab.view.y = sy - wy * newZ;
+    }
     updateZoomReadout();
     scheduleRender();
     scheduleHdPatch();
@@ -1225,7 +1235,13 @@
     $('btnModeRaster').classList.toggle('active', Boolean(tab && tab.mode === 'raster'));
     $('btnMinimap').classList.toggle('active', state.showMinimap);
     $('btnMeasure').classList.toggle('active', state.measureActive);
-    $('btnPanTool').classList.toggle('active', !state.measureActive);
+    $('btnPanTool').classList.toggle('active', !state.measureActive && !state.pageLocked);
+    const lockBtn = $('btnLockPage');
+    if (lockBtn) {
+      lockBtn.classList.toggle('locked', state.pageLocked);
+      lockBtn.textContent = state.pageLocked ? '🔒 Locked' : '🔓 Lock Page';
+    }
+    canvas.classList.toggle('locked', state.pageLocked && !state.measureActive);
     $('btnPaperTheme').classList.toggle('active', state.paperTheme === 'cad-dark');
     $('measureBar').classList.toggle('hidden', !state.measureActive);
     updateZoomReadout();
@@ -1482,7 +1498,21 @@
     });
     $('btnRotCW').addEventListener('click', () => { const t = activeTab(); if (!t) return; t.userRot = ((t.userRot || 0) + 90) % 360; t._mmCache = null; fitPage(t); });
     $('btnRotCCW').addEventListener('click', () => { const t = activeTab(); if (!t) return; t.userRot = ((t.userRot || 0) + 270) % 360; t._mmCache = null; fitPage(t); });
-    $('btnPanTool').addEventListener('click', () => { state.measureActive = false; canvas.classList.remove('measuring'); updateToolbarState(); scheduleRender(); });
+    $('btnPanTool').addEventListener('click', () => { state.measureActive = false; state.pageLocked = false; canvas.classList.remove('measuring'); updateToolbarState(); scheduleRender(); });
+    $('btnLockPage').addEventListener('click', () => {
+      state.pageLocked = !state.pageLocked;
+      if (state.pageLocked) {
+        state.measureActive = false;
+        canvas.classList.remove('measuring');
+        const t = activeTab();
+        if (t) centerLockPage(t, true);
+        showToast('🔒 पेज लॉक — फ़्री मूव बंद, ज़ूम चालू');
+      } else {
+        showToast('🔓 पेज अनलॉक — फ़्री मूव चालू');
+      }
+      updateToolbarState();
+      scheduleRender();
+    });
     $('btnModeVector').addEventListener('click', () => switchMode('vector'));
     $('btnModeRaster').addEventListener('click', () => switchMode('raster'));
     $('btnPaperTheme').addEventListener('click', togglePaperTheme);
@@ -1544,7 +1574,7 @@
         }
         scheduleRender(); return;
       }
-      if (e.button === 0 || e.button === 1) {
+      if ((e.button === 0 || e.button === 1) && !state.pageLocked) {
         dragging = true;
         dragStart = { x: e.clientX, y: e.clientY };
         dragViewStart = { x: tab.view.x, y: tab.view.y };

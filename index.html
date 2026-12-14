@@ -52,8 +52,6 @@
       <button id="btnPanTool" class="tb-btn icon-only active" title="Hand Pan Tool (Drag to Move)">✋</button>
       <button id="btnRotCCW" class="tb-btn icon-only" title="Rotate Left 90°">↺</button>
       <button id="btnRotCW" class="tb-btn icon-only" title="Rotate Right 90° (R)">↻</button>
-      <button id="btnFitWidth" class="tb-btn icon-only" title="Fit Width">↔</button>
-      <button id="btnFitPage" class="tb-btn icon-only" title="Fit Page (0 / Double-Click)">⤢</button>
       <button id="btnMeasure" class="tb-btn icon-only" title="2-Point Distance Measure (D)">📏</button>
       <button id="btnMinimap" class="tb-btn icon-only active" title="Toggle Corner Minimap (M)">🗺️</button>
 
@@ -65,6 +63,12 @@
       </div>
 
       <button id="btnPaperTheme" class="tb-btn icon-only" title="Toggle White Paper / Dark CAD Sheet">🌙</button>
+
+      <div class="tb-sep"></div>
+
+      <button id="btnFitPage" class="tb-btn tb-chip" title="Fit Page (0 / Double-Click)">⤢ Fit Page</button>
+      <button id="btnFitWidth" class="tb-btn tb-chip" title="Fit Width">↔ Fit Width</button>
+      <button id="btnLockPage" class="tb-btn tb-chip" title="Lock Page — फ़्री मूव बंद, ज़ूम चालू">🔓 Lock Page</button>
 
       <div class="tb-spacer"></div>
 
@@ -173,9 +177,6 @@
   </div>
 
   <div id="zoomMenu" class="zoom-menu hidden" role="listbox">
-    <button type="button" class="zoom-opt" data-zoom="fit">Fit Page</button>
-    <button type="button" class="zoom-opt" data-zoom="width">Fit Width</button>
-    <div class="zoom-sep"></div>
     <button type="button" class="zoom-opt" data-zoom="0.25">25%</button>
     <button type="button" class="zoom-opt" data-zoom="0.5">50%</button>
     <button type="button" class="zoom-opt" data-zoom="1">100%</button>

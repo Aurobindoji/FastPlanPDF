@@ -44,6 +44,9 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .tb-btn { height: 27px; padding: 0 7px; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--text); cursor: pointer; font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; flex-shrink: 0; }
 .tb-btn:hover { background: var(--chrome-hover); border-color: #464954; }
 .tb-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tb-btn.tb-chip { height: 25px; padding: 0 7px; font-size: 11px; font-weight: 600; border-color: #42454f; background: #1c1d22; }
+.tb-btn.tb-chip:hover { border-color: #6b7280; background: var(--chrome-hover); }
+.tb-btn.tb-chip.locked { background: #b45309; border-color: #f59e0b; color: #fffbeb; }
 .tb-btn.icon-only { width: 28px; padding: 0; font-size: 13.5px; }
 .tb-btn.placeholder { opacity: 0.72; }
 .tb-btn.placeholder:hover { opacity: 1; }
@@ -73,7 +76,7 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .tb-spacer { flex: 1; min-width: 8px; }
 
 /* Inline Top-Right Search (PDF24 Style) */
-.tb-search-wrap { position: relative; display: flex; align-items: center; gap: 3px; background: #18191c; border: 1px solid #454852; border-radius: 4px; padding: 0 5px; height: 26px; width: 230px; flex-shrink: 0; }
+.tb-search-wrap { position: relative; display: flex; align-items: center; gap: 3px; background: #18191c; border: 1px solid #454852; border-radius: 4px; padding: 0 5px; height: 26px; width: 178px; flex-shrink: 0; }
 .tb-search-wrap:focus-within { border-color: var(--accent); }
 .tb-search-wrap input { flex: 1; min-width: 0; border: none; background: transparent; color: #fff; font-size: 12px; outline: none; user-select: text; }
 .tb-search-wrap input::placeholder { color: #717684; }
@@ -130,6 +133,7 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .stage-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--stage-bg); }
 #mainCanvas { display: block; width: 100%; height: 100%; cursor: grab; }
 #mainCanvas.dragging { cursor: grabbing; }
+#mainCanvas.locked { cursor: default; }
 #mainCanvas.measuring { cursor: crosshair; }
 
 .stage-scrollbar { position: absolute; top: 0; right: 0; bottom: 0; width: 15px; z-index: 26; background: rgba(20, 21, 24, 0.88); border-left: 1px solid var(--border); display: flex; flex-direction: column; padding: 4px 2px; }
