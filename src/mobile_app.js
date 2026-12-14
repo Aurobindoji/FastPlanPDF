@@ -49,7 +49,8 @@
       updateTitle: 'ऐप अपडेट',
       updateClose: 'बंद करें',
       updateDownload: 'APK डाउनलोड करें',
-      updateFound: 'GitHub पर नवीनतम रिलीज़ उपलब्ध है:',
+      updateFound: 'नया अपडेट उपलब्ध है:',
+      updateUpToDate: 'आपका ऐप नवीनतम वर्ज़न पर है ✅',
       updateErr: 'अपडेट जाँच नहीं हो सकी (इंटरनेट चेक करें): ',
       loading: 'लोड हो रहा है…',
       pageLbl: 'पेज',
@@ -74,7 +75,8 @@
       updateTitle: 'App Update',
       updateClose: 'Close',
       updateDownload: 'Download APK',
-      updateFound: 'Latest GitHub release available:',
+      updateFound: 'New update available:',
+      updateUpToDate: 'You are already on the latest version ✅',
       updateErr: 'Update check failed (check internet): ',
       loading: 'Loading…',
       pageLbl: 'Page',
@@ -882,6 +884,14 @@
         root.open(pendingUpdateUrl, '_blank');
       }
     });
+    const compareSemver = (a, b) => {
+      const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+      const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+      for (let i = 0; i < 3; i++) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+      }
+      return 0;
+    };
     root.__fpOnUpdateResult = function (jsonStr) {
       try {
         const res = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
@@ -889,10 +899,19 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
+        const curVer = String(res.currentVersion || '1.1.2').replace(/^v/i, '');
+        const latestTag = String(res.tag || ('v' + curVer));
+        const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
         const dt = res.updatedAt ? new Date(res.updatedAt).toLocaleDateString(tr('locale'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-        $('mUpdBody').innerHTML = `${tr('updateFound')}<br/><br/><b>${res.tag || 'Latest'}</b>${dt ? ' &nbsp;•&nbsp; ' + dt : ''}<br/><span style="font-size:11.5px;color:#94a3b8">${lang === 'hi' ? 'वर्तमान वर्ज़न' : 'Installed'}: v${res.currentVersion || '1.1.1'}</span>`;
-        $('mUpdDownload').classList.remove('hidden');
+        const instLbl = lang === 'hi' ? 'वर्तमान वर्ज़न' : 'Installed';
+        if (hasNewer) {
+          $('mUpdBody').innerHTML = `${tr('updateFound')}<br/><br/><b>${latestTag}</b>${dt ? ' &nbsp;•&nbsp; ' + dt : ''}<br/><span style="font-size:11.5px;color:#94a3b8">${instLbl}: v${curVer}</span>`;
+          $('mUpdDownload').classList.remove('hidden');
+        } else {
+          $('mUpdBody').innerHTML = `<span style="color:#4ade80;font-weight:700">${tr('updateUpToDate')}</span><br/><br/><span style="font-size:12px;color:#cbd5e1">${instLbl}: <b>v${curVer}</b></span>`;
+          $('mUpdDownload').classList.add('hidden');
+        }
         $('mUpdateSheet').classList.remove('hidden');
       } catch (err) {
         showToast(`${tr('updateErr')}${err && err.message ? err.message : err}`);
@@ -908,7 +927,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.1', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.2', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
