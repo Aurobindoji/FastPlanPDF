@@ -218,14 +218,25 @@
 
   const RASTER_DARK_FILTER = 'invert(0.91) hue-rotate(180deg) contrast(1.06)';
 
+  const VECTOR_FONT_STACKS = {
+    calibri: 'Calibri, "Segoe UI", Arial, Helvetica, sans-serif',
+    narrow: '"Arial Narrow", Calibri, Arial, Helvetica, sans-serif',
+    tahoma: 'Tahoma, "Segoe UI", Arial, Helvetica, sans-serif',
+    verdana: 'Verdana, "Segoe UI", Arial, Helvetica, sans-serif',
+    segoe: '"Segoe UI", Calibri, Arial, Helvetica, sans-serif',
+    cambria: 'Cambria, Georgia, "Times New Roman", serif',
+    times: '"Times New Roman", Times, Georgia, serif',
+    serif: 'Georgia, "Times New Roman", serif',
+    mono: 'Consolas, "Courier New", monospace',
+    sans: 'Arial, "Segoe UI", Helvetica, sans-serif'
+  };
+
   function drawVectorText(c, tx, col) {
     const fSize = tx.fontSize || 1;
     // Avoid Chromium/Skia sub-1px font hinting distortion by rendering at >= 12px and inverse-scaling!
     const up = fSize < 12 ? (12 / Math.max(0.15, fSize)) : 1;
     const drawFs = fSize * up;
-    const fam = tx.fontFamily === 'serif'
-      ? 'Georgia, "Times New Roman", serif'
-      : (tx.fontFamily === 'mono' ? 'Consolas, "Courier New", monospace' : 'Arial, "Segoe UI", Helvetica, sans-serif');
+    const fam = VECTOR_FONT_STACKS[tx.fontFamily] || VECTOR_FONT_STACKS.sans;
     const style = tx.fontItalic ? 'italic ' : '';
     const weight = tx.fontWeight || '400';
     const sx = (tx.scaleXRatio && Math.abs(tx.scaleXRatio - 1) > 0.03) ? tx.scaleXRatio : 1;

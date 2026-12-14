@@ -224,9 +224,16 @@
         const cleanBf = bf.replace(/^\//, '').replace(/^[A-Z]{6}\+/, '');
         const weight = /bold|black|heavy|demi/i.test(cleanBf) ? '700' : '400';
         const italic = /italic|oblique/i.test(cleanBf);
-        const family = /times|roman|serif|cambria|georgia/i.test(cleanBf)
-          ? 'serif'
-          : (/courier|mono|consolas/i.test(cleanBf) ? 'mono' : 'sans');
+        let family = 'sans';
+        if (/calibri/i.test(cleanBf)) family = 'calibri';
+        else if (/arial[\s_-]*narrow|narrow/i.test(cleanBf)) family = 'narrow';
+        else if (/cambria/i.test(cleanBf)) family = 'cambria';
+        else if (/times|roman/i.test(cleanBf)) family = 'times';
+        else if (/georgia|garamond|serif/i.test(cleanBf)) family = 'serif';
+        else if (/tahoma/i.test(cleanBf)) family = 'tahoma';
+        else if (/verdana/i.test(cleanBf)) family = 'verdana';
+        else if (/segoe/i.test(cleanBf)) family = 'segoe';
+        else if (/courier|mono|consolas/i.test(cleanBf)) family = 'mono';
         const isSubset = /\+/.test(bf);
         const custom = customIndicRe.test(cleanBf) || (isSubset && cleanBf.length > 0 && !stdLatinCadRe.test(cleanBf));
         fontMetaMap.set(fk, { weight, italic, family, custom });

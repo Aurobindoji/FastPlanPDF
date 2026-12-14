@@ -81,6 +81,9 @@ function buildSyntheticPdf({ width = 1000, height = 800, rotate = 0, stream = ''
 
   const boldHit = VectorEngine.searchTexts(vp.texts, 'MASTER PLAN', 5)[0];
   assert(boldHit && boldHit.fontWeight === '700' && Math.abs(boldHit.scaleXRatio - 0.8) < 0.02, 'Bold weight & Tz=80 horizontal scale preserved');
+  const calibriBytes = buildSyntheticPdf({ width: 595, height: 842, stream: 'BT /F3 10 Tf 1 0 0 1 60 700 Tm (HDPE, PN-6) Tj ET', extraFont: 'BCDJEE+Calibri' });
+  const calVp = await VectorEngine.buildVectorPage(calibriBytes, 0);
+  assert(calVp.ok && calVp.texts[0] && calVp.texts[0].fontFamily === 'calibri' && !calVp.hasCustomFont, 'Calibri font matched accurately with fallback');
   assert(vp.lineGrid instanceof Map && vp.lineGrid.size > 5, 'O(1) spatial lineGrid built');
   assert(vp.layers.length >= 2, `Virtual color layers created (${vp.layers.length})`);
   console.log(`  [PASS] Synthetic CAD Vector PDF: ${vp.lines.length} lines, ${vp.fills.length} fills, ${vp.texts.length} texts, ${vp.layers.length} layers`);
