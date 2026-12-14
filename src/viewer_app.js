@@ -47,11 +47,14 @@
   let toastTimer = 0;
 
   const isAndroidMode = Boolean(
+    (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList.contains('is-android')) ||
     (typeof window !== 'undefined' && window.FastPlanAndroid) ||
+    (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '')) ||
     (typeof location !== 'undefined' && /[?&]android=1\b/.test(location.search))
   );
-  if (isAndroidMode && typeof document !== 'undefined' && document.body) {
-    document.body.classList.add('is-android');
+  if (isAndroidMode && typeof document !== 'undefined') {
+    if (document.documentElement) document.documentElement.classList.add('is-android');
+    if (document.body) document.body.classList.add('is-android');
   }
 
   let mImmersive = false;
@@ -2050,8 +2053,10 @@
       const launchedWithPdf = Boolean(root.FastPlanAndroid && typeof root.FastPlanAndroid.wasLaunchedWithPdf === 'function' && root.FastPlanAndroid.wasLaunchedWithPdf());
       const sp = $('mSplash');
       if (sp) {
-        if (launchedWithPdf) sp.classList.add('fade-out');
-        else setTimeout(() => sp.classList.add('fade-out'), 950);
+        const hideSplash = () => sp.classList.add('fade-out');
+        sp.addEventListener('click', hideSplash, { once: true });
+        if (launchedWithPdf) hideSplash();
+        else setTimeout(hideSplash, 1650);
       }
       if (root.FastPlanAndroid && typeof root.FastPlanAndroid.onReady === 'function') {
         try { root.FastPlanAndroid.onReady(); } catch (_) {}

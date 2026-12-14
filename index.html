@@ -4,6 +4,11 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FastPlanPDF — 60 FPS CAD Engineering PDF Reader</title>
+  <script>
+    if (window.FastPlanAndroid || /Android/i.test(navigator.userAgent || '') || /[?&]android=1\b/.test(location.search)) {
+      document.documentElement.classList.add('is-android');
+    }
+  </script>
   <link rel="stylesheet" href="styles/app.css" />
   <link rel="stylesheet" href="styles/mobile.css" />
 </head>
@@ -188,25 +193,53 @@
   </div>
 
   <!-- Dedicated Native-Grade Android Smartphone UI (Hidden on Desktop) -->
-  <div id="mSplash" class="m-splash">
-    <svg class="m-splash-logo" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <linearGradient id="mBg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#f43f5e"/><stop offset="50%" stop-color="#dc2626"/><stop offset="100%" stop-color="#881337"/>
-        </linearGradient>
-        <linearGradient id="mFold" x1="0" y1="1" x2="1" y2="0">
-          <stop offset="0%" stop-color="#fda4af"/><stop offset="100%" stop-color="#fff1f2"/>
-        </linearGradient>
-      </defs>
-      <path d="M 48 18 L 166 18 L 220 72 L 220 214 Q 220 236 198 236 L 48 236 Q 26 236 26 214 L 26 40 Q 26 18 48 18 Z" fill="url(#mBg)"/>
-      <path d="M 166 18 L 166 64 Q 166 76 178 76 L 220 76 L 220 72 Z" fill="rgba(69,10,10,0.34)"/>
-      <path d="M 166 18 L 220 72 L 180 72 Q 166 72 166 58 Z" fill="url(#mFold)"/>
-      <rect x="36" y="102" width="174" height="86" rx="16" fill="rgba(24,6,12,0.30)"/>
-      <text x="123" y="166" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial Black, sans-serif" font-size="68" font-weight="900" letter-spacing="3">PDF</text>
-    </svg>
-    <div class="m-splash-title">FastPlanPDF</div>
-    <div class="m-splash-sub">60 FPS Engineering PDF Reader</div>
-    <div class="m-splash-bar"><span></span></div>
+  <div id="mSplash" class="m-splash" title="Tap to skip">
+    <div class="m-splash-spacer"></div>
+    <div class="m-splash-center">
+      <div class="m-splash-stage">
+        <span class="m-splash-ring r1"></span>
+        <span class="m-splash-ring r2"></span>
+        <svg class="m-splash-dial" viewBox="0 0 180 180" aria-hidden="true">
+          <circle cx="90" cy="90" r="80" fill="none" stroke="rgba(244,63,94,0.34)" stroke-width="1.4" stroke-dasharray="4 7"/>
+          <circle cx="90" cy="90" r="68" fill="none" stroke="rgba(56,189,248,0.28)" stroke-width="1.2" stroke-dasharray="14 8 2 8"/>
+          <line x1="90" y1="4" x2="90" y2="16" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>
+          <line x1="90" y1="164" x2="90" y2="176" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>
+          <line x1="4" y1="90" x2="16" y2="90" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
+          <line x1="164" y1="90" x2="176" y2="90" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <div class="m-splash-badge">
+          <svg class="m-splash-logo" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="mBg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#f43f5e"/><stop offset="50%" stop-color="#dc2626"/><stop offset="100%" stop-color="#881337"/>
+              </linearGradient>
+              <linearGradient id="mFold" x1="0" y1="1" x2="1" y2="0">
+                <stop offset="0%" stop-color="#fda4af"/><stop offset="100%" stop-color="#fff1f2"/>
+              </linearGradient>
+            </defs>
+            <path d="M 48 18 L 166 18 L 220 72 L 220 214 Q 220 236 198 236 L 48 236 Q 26 236 26 214 L 26 40 Q 26 18 48 18 Z" fill="url(#mBg)"/>
+            <path d="M 166 18 L 166 64 Q 166 76 178 76 L 220 76 L 220 72 Z" fill="rgba(69,10,10,0.34)"/>
+            <path d="M 166 18 L 220 72 L 180 72 Q 166 72 166 58 Z" fill="url(#mFold)"/>
+            <rect x="36" y="102" width="174" height="86" rx="16" fill="rgba(24,6,12,0.32)"/>
+            <text x="123" y="166" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial Black, sans-serif" font-size="68" font-weight="900" letter-spacing="3">PDF</text>
+          </svg>
+          <span class="m-splash-shine"></span>
+        </div>
+      </div>
+
+      <div class="m-splash-title">FastPlanPDF</div>
+      <div class="m-splash-sub">60 FPS CAD Drawings • Precision Plans</div>
+      <div class="m-splash-pill">
+        <span class="m-splash-dot"></span>
+        <span>VECTOR &nbsp;•&nbsp; RASTER &nbsp;•&nbsp; OFFLINE</span>
+      </div>
+    </div>
+
+    <div class="m-splash-spacer"></div>
+    <div class="m-splash-foot">
+      <div class="m-splash-bar"><span></span></div>
+      <div class="m-splash-ver">v1.0.1</div>
+    </div>
   </div>
 
   <div id="mHome" class="m-home">

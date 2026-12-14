@@ -6,101 +6,210 @@
 /* Hide mobile-only shells on Desktop */
 .m-splash, .m-home, .m-reader-bar, .m-page-pill, .m-jump-sheet { display: none; }
 
-body.is-android {
-  background: #121318;
+html.is-android,
+html.is-android body {
+  background: #0e0f14;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Completely hide ALL desktop chrome on Android Smartphone */
-body.is-android .tab-bar,
-body.is-android .toolbar,
-body.is-android .left-rail,
-body.is-android .left-sidebar,
-body.is-android .status-bar,
-body.is-android .empty-drop,
-body.is-android .minimap-box,
-body.is-android .measure-bar,
-body.is-android .zoom-menu,
-body.is-android .search-pop {
+/* Completely hide ALL desktop chrome on Android Smartphone from Frame 0 */
+html.is-android .tab-bar,
+html.is-android .toolbar,
+html.is-android .left-rail,
+html.is-android .left-sidebar,
+html.is-android .status-bar,
+html.is-android .empty-drop,
+html.is-android .minimap-box,
+html.is-android .measure-bar,
+html.is-android .zoom-menu,
+html.is-android .search-pop {
   display: none !important;
 }
 
-body.is-android .workspace {
+html.is-android .workspace {
   position: relative;
   width: 100%;
   height: 100%;
 }
 
-body.is-android .stage-wrap {
+html.is-android .stage-wrap {
   width: 100%;
   height: 100%;
   background: #1e2026;
 }
 
-/* 1. Professional Animated Splash Screen */
-body.is-android .m-splash {
+/* 1. Cinematic Animated Professional Splash Screen (GPS Photo Stamp Aesthetic) */
+html.is-android .m-splash {
   position: fixed;
   inset: 0;
   z-index: 500;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 14px;
-  background: radial-gradient(circle at 50% 38%, #221720 0%, #14151b 55%, #0e0f13 100%);
-  transition: opacity 0.35s ease, visibility 0.35s ease;
+  padding: 28px 20px 36px;
+  background: radial-gradient(circle at 50% 42%, #172033 0%, #101522 52%, #090c14 100%);
+  transition: opacity 0.42s ease, transform 0.42s ease, visibility 0.42s ease;
 }
-body.is-android .m-splash.fade-out {
+html.is-android .m-splash.fade-out {
   opacity: 0;
+  transform: scale(1.06);
   visibility: hidden;
   pointer-events: none;
 }
+.m-splash-spacer { flex: 1; }
+.m-splash-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.m-splash-stage {
+  position: relative;
+  width: 192px;
+  height: 192px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 14px;
+}
+.m-splash-ring {
+  position: absolute;
+  inset: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.55);
+  animation: mRingPulse 1.85s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+.m-splash-ring.r2 {
+  animation-delay: 0.9s;
+  border-color: rgba(244, 63, 94, 0.48);
+}
+@keyframes mRingPulse {
+  0% { transform: scale(0.74); opacity: 0.92; }
+  100% { transform: scale(1.52); opacity: 0; }
+}
+.m-splash-dial {
+  position: absolute;
+  inset: 4px;
+  width: 184px;
+  height: 184px;
+  animation: mDialSpin 12s linear infinite;
+}
+@keyframes mDialSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.m-splash-badge {
+  position: relative;
+  width: 98px;
+  height: 98px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 22px;
+  animation: mSplashPop 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 .m-splash-logo {
-  width: 92px;
-  height: 92px;
-  filter: drop-shadow(0 14px 28px rgba(220, 38, 38, 0.42));
-  animation: mSplashPop 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  width: 94px;
+  height: 94px;
+  filter: drop-shadow(0 12px 26px rgba(220, 38, 38, 0.55));
+}
+.m-splash-shine {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 25%, rgba(255, 255, 255, 0.36) 50%, transparent 75%);
+  transform: translateX(-140%);
+  animation: mShine 1.45s ease-in-out 0.3s infinite;
+}
+@keyframes mShine {
+  0% { transform: translateX(-140%); }
+  65%, 100% { transform: translateX(150%); }
 }
 @keyframes mSplashPop {
-  from { opacity: 0; transform: scale(0.84) translateY(8px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  0% { opacity: 0; transform: scale(0.55) translateY(12px); }
+  70% { opacity: 1; transform: scale(1.06) translateY(-2px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
 }
 .m-splash-title {
-  font-size: 24px;
-  font-weight: 800;
+  font-size: 32px;
+  font-weight: 900;
   letter-spacing: 0.4px;
-  color: #ffffff;
-  margin-top: 4px;
+  background: linear-gradient(90deg, #f8fafc 0%, #7dd3fc 52%, #fbbf24 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 4px 14px rgba(56, 189, 248, 0.38));
+  animation: mFadeUp 0.5s ease 0.16s both;
 }
 .m-splash-sub {
   font-size: 12.5px;
-  color: #9ca3af;
-  letter-spacing: 0.3px;
+  color: #94a3b8;
+  font-weight: 500;
+  letter-spacing: 0.5px;
+  margin-top: 5px;
+  animation: mFadeUp 0.5s ease 0.24s both;
+}
+.m-splash-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 6px 15px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.13);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.1px;
+  animation: mFadeUp 0.5s ease 0.32s both;
+}
+.m-splash-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 8px #10b981;
+}
+@keyframes mFadeUp {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.m-splash-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  animation: mFadeUp 0.5s ease 0.28s both;
 }
 .m-splash-bar {
-  width: 132px;
-  height: 3px;
+  width: 156px;
+  height: 4px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(148, 163, 184, 0.22);
   overflow: hidden;
-  margin-top: 18px;
 }
 .m-splash-bar span {
   display: block;
-  width: 55%;
+  width: 100%;
   height: 100%;
   border-radius: 99px;
-  background: linear-gradient(90deg, #f43f5e, #ef4444);
-  animation: mSplashLoad 1.1s ease-in-out infinite;
+  background: linear-gradient(90deg, #38bdf8, #fbbf24, #10b981);
+  transform-origin: left center;
+  animation: mFillBar 1.55s cubic-bezier(0.25, 0.8, 0.25, 1) forwards;
 }
-@keyframes mSplashLoad {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(220%); }
+@keyframes mFillBar {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.m-splash-ver {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  letter-spacing: 0.8px;
 }
 
 /* 2. Clean Smartphone Home Screen (Recent PDFs + Material Crimson FAB) */
-body.is-android .m-home {
+html.is-android .m-home {
   position: fixed;
   inset: 0;
   z-index: 200;
@@ -109,7 +218,7 @@ body.is-android .m-home {
   background: #121318;
   color: #f3f4f6;
 }
-body.is-android .m-home.hidden {
+html.is-android .m-home.hidden {
   display: none;
 }
 .m-home-hdr {
@@ -270,7 +379,7 @@ body.is-android .m-home.hidden {
 }
 
 /* 3. Minimal Smartphone PDF Reader Top Bar (ONLY Back + Title + Magnifying Glass Search + Network-Topology Share) */
-body.is-android .m-reader-bar {
+html.is-android .m-reader-bar {
   position: fixed;
   top: 0;
   left: 0;
@@ -288,10 +397,10 @@ body.is-android .m-reader-bar {
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.38);
   transition: transform 0.24s ease, opacity 0.24s ease;
 }
-body.is-android .m-reader-bar.hidden {
+html.is-android .m-reader-bar.hidden {
   display: none;
 }
-body.is-android .m-reader-bar.immersive-hide {
+html.is-android .m-reader-bar.immersive-hide {
   transform: translateY(-100%);
   opacity: 0;
   pointer-events: none;
@@ -391,7 +500,7 @@ body.is-android .m-reader-bar.immersive-hide {
 }
 
 /* 4. Subtle Floating Bottom Page Pill */
-body.is-android .m-page-pill {
+html.is-android .m-page-pill {
   position: fixed;
   left: 50%;
   bottom: 20px;
@@ -415,17 +524,17 @@ body.is-android .m-page-pill {
   cursor: pointer;
   transition: transform 0.24s ease, opacity 0.24s ease;
 }
-body.is-android .m-page-pill.hidden {
+html.is-android .m-page-pill.hidden {
   display: none;
 }
-body.is-android .m-page-pill.immersive-hide {
+html.is-android .m-page-pill.immersive-hide {
   transform: translate(-50%, 64px);
   opacity: 0;
   pointer-events: none;
 }
 
 /* Clean Tap-to-Jump Page Modal on Mobile */
-body.is-android .m-jump-sheet {
+html.is-android .m-jump-sheet {
   position: fixed;
   inset: 0;
   z-index: 300;
@@ -435,7 +544,7 @@ body.is-android .m-jump-sheet {
   justify-content: center;
   padding: 20px;
 }
-body.is-android .m-jump-sheet.hidden {
+html.is-android .m-jump-sheet.hidden {
   display: none;
 }
 .m-jump-card {
@@ -507,7 +616,7 @@ body.is-android .m-jump-sheet.hidden {
 }
 
 /* Sleek Right-Edge Page Scrub Bar on Android Multi-Page PDFs */
-body.is-android .stage-scrollbar {
+html.is-android .stage-scrollbar {
   top: 60px;
   bottom: 16px;
   width: 20px;
@@ -515,14 +624,14 @@ body.is-android .stage-scrollbar {
   border-left: none;
   padding: 4px 3px;
 }
-body.is-android .stage-scroll-thumb {
+html.is-android .stage-scroll-thumb {
   background: rgba(148, 163, 184, 0.55);
   border-radius: 99px;
 }
-body.is-android .stage-scroll-thumb.dragging {
+html.is-android .stage-scroll-thumb.dragging {
   background: #ef4444;
 }
-body.is-android .toast {
+html.is-android .toast {
   bottom: 68px;
   max-width: 86vw;
   text-align: center;

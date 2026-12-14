@@ -28,7 +28,11 @@ fs.mkdirSync(vendorDir, { recursive: true });
 
 rmrf(wwwOut);
 fs.mkdirSync(wwwOut, { recursive: true });
-fs.copyFileSync(path.join(root, 'index.html'), path.join(wwwOut, 'index.html'));
+// Bake html.is-android directly into Android's packaged index.html & strip desktop dropzone so Desktop UI can NEVER appear!
+let androidHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+androidHtml = androidHtml.replace('<html lang="hi">', '<html lang="hi" class="is-android">');
+androidHtml = androidHtml.replace(/<!-- Welcome \/ Drop PDF -->[\s\S]*?<div id="dragOverlay"/, '<div id="emptyDrop" class="empty-drop hidden" style="display:none"></div>\n        <div id="dragOverlay"');
+fs.writeFileSync(path.join(wwwOut, 'index.html'), androidHtml, 'utf8');
 copyDir(path.join(root, 'src'), path.join(wwwOut, 'src'));
 if (fs.existsSync(path.join(root, 'styles'))) copyDir(path.join(root, 'styles'), path.join(wwwOut, 'styles'));
-console.log('Staged FastPlanPDF v1.0 web assets into android/app/src/main/assets/www/');
+console.log('Staged FastPlanPDF v1.0 (Android html.is-android baked) into android/app/src/main/assets/www/');

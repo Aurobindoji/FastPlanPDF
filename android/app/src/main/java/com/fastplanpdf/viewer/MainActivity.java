@@ -153,7 +153,8 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         handleIncomingIntent(getIntent(), true);
-        webView.loadUrl(APP_ORIGIN + "/index.html");
+        webView.clearCache(true);
+        webView.loadUrl(APP_ORIGIN + "/index.html?android=1&v=2");
     }
 
     @Override
