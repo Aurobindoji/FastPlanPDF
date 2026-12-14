@@ -5,6 +5,13 @@ src/vendor/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/Cargo.lock
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/www/
+android/local.properties
+android/*.jks
+android/*.keystore
 HANDOVER.md
 *.log
 .DS_Store

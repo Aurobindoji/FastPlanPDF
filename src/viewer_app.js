@@ -20,9 +20,9 @@
     activeTabId: null,
     paperTheme: 'white', // 'white' (PDF24 crisp white paper) | 'cad-dark' (AutoCAD dark sheet)
     lang: 'hi',
-    sidebarOpen: true,
+    sidebarOpen: (typeof window !== 'undefined' ? window.innerWidth >= 820 : true),
     activePanel: 'thumbs', // 'thumbs' | 'layers' | 'bookmarks' | 'attach' | 'info' | 'annotate' | 'sign' | 'settings'
-    showMinimap: true,
+    showMinimap: (typeof window !== 'undefined' ? window.innerWidth >= 680 : true),
     measureActive: false,
     pageLocked: false,
     rafId: 0,
@@ -1344,7 +1344,13 @@
       new ResizeObserver(() => resizeCanvas(true)).observe(stageWrap);
     }
 
-    const triggerOpen = () => $('fileInput').click();
+    const triggerOpen = () => {
+      if (root.FastPlanAndroid && typeof root.FastPlanAndroid.pickPdf === 'function') {
+        root.FastPlanAndroid.pickPdf();
+        return;
+      }
+      $('fileInput').click();
+    };
     $('btnOpen').addEventListener('click', triggerOpen);
     $('btnAddTab').addEventListener('click', triggerOpen);
     $('btnHeroOpen').addEventListener('click', triggerOpen);
@@ -1645,6 +1651,143 @@
     };
     mmCanvas.addEventListener('mousedown', (e) => { mmDragging = true; jumpFromMinimap(e); });
 
+    // --- 60 FPS Mobile Touch Gestures (Pinch-to-Zoom, 1-Finger Pan, Double-Tap Fit, Touch Scrollbar & Minimap) ---
+    let touchPanning = false, touchPinching = false;
+    let tStartX = 0, tStartY = 0, tViewStartX = 0, tViewStartY = 0;
+    let pinchStartDist = 0, pinchStartZoom = 1, pinchWorldX = 0, pinchWorldY = 0;
+    let lastTapTime = 0, lastTapX = 0, lastTapY = 0;
+
+    canvas.addEventListener('touchstart', (e) => {
+      const tab = activeTab(); if (!tab) return;
+      if (e.touches.length === 1) {
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const rect = canvas.getBoundingClientRect();
+        const sx = t0.clientX - rect.left, sy = t0.clientY - rect.top;
+        if (state.measureActive) {
+          const w = screenToWorld(sx, sy, tab);
+          if (!tab.measurePts || tab.measurePts.length >= 2) {
+            tab.measurePts = [w]; $('measureHint').textContent = '📏 बिंदु #2 पर टैप करें'; $('measureVal').textContent = '';
+          } else {
+            tab.measurePts.push(w);
+            const dPt = Math.hypot(tab.measurePts[1].x - tab.measurePts[0].x, tab.measurePts[1].y - tab.measurePts[0].y);
+            $('measureHint').textContent = '📏 दूरी:'; $('measureVal').textContent = formatDistance(dPt, tab);
+          }
+          scheduleRender(); return;
+        }
+        const now = Date.now();
+        if (now - lastTapTime < 300 && Math.hypot(t0.clientX - lastTapX, t0.clientY - lastTapY) < 28) {
+          lastTapTime = 0;
+          fitPage(tab);
+          return;
+        }
+        lastTapTime = now; lastTapX = t0.clientX; lastTapY = t0.clientY;
+        touchPinching = false;
+        if (!state.pageLocked) {
+          touchPanning = true;
+          tStartX = t0.clientX; tStartY = t0.clientY;
+          tViewStartX = tab.view.x; tViewStartY = tab.view.y;
+        }
+      } else if (e.touches.length >= 2) {
+        e.preventDefault();
+        touchPanning = false;
+        touchPinching = true;
+        const a = e.touches[0], b = e.touches[1];
+        const rect = canvas.getBoundingClientRect();
+        const mx = (a.clientX + b.clientX) * 0.5 - rect.left;
+        const my = (a.clientY + b.clientY) * 0.5 - rect.top;
+        pinchStartDist = Math.max(10, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
+        pinchStartZoom = tab.view.zoom || 1;
+        pinchWorldX = (mx - tab.view.x) / pinchStartZoom;
+        pinchWorldY = (my - tab.view.y) / pinchStartZoom;
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (e) => {
+      const tab = activeTab(); if (!tab) return;
+      if (touchPinching && e.touches.length >= 2) {
+        e.preventDefault();
+        const a = e.touches[0], b = e.touches[1];
+        const rect = canvas.getBoundingClientRect();
+        const mx = (a.clientX + b.clientX) * 0.5 - rect.left;
+        const my = (a.clientY + b.clientY) * 0.5 - rect.top;
+        const dist = Math.max(10, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
+        const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pinchStartZoom * (dist / pinchStartDist)));
+        tab.view.zoom = newZ;
+        if (state.pageLocked) {
+          const d = pageDims(tab);
+          tab.view.x = (effStageW(tab) - d.w * newZ) * 0.5;
+          tab.view.y = (d.h * newZ <= viewH - 24) ? (viewH - d.h * newZ) * 0.5 : (my - pinchWorldY * newZ);
+        } else {
+          tab.view.x = mx - pinchWorldX * newZ;
+          tab.view.y = my - pinchWorldY * newZ;
+        }
+        updateZoomReadout();
+        scheduleRender();
+      } else if (touchPanning && e.touches.length === 1 && !state.pageLocked) {
+        e.preventDefault();
+        const t0 = e.touches[0];
+        tab.view.x = tViewStartX + (t0.clientX - tStartX);
+        tab.view.y = tViewStartY + (t0.clientY - tStartY);
+        scheduleRender();
+      }
+    }, { passive: false });
+
+    const endTouch = () => {
+      if (touchPanning || touchPinching) {
+        touchPanning = false; touchPinching = false;
+        scheduleRender(); scheduleHdPatch();
+      }
+    };
+    canvas.addEventListener('touchend', endTouch, { passive: true });
+    canvas.addEventListener('touchcancel', endTouch, { passive: true });
+
+    // Touch scrubbing on Right-Side Page Scrollbar
+    sbTrack.addEventListener('touchstart', (e) => {
+      const t = activeTab(); if (!t || t.pageCount <= 1 || !e.touches.length) return;
+      e.preventDefault();
+      sbDragging = true;
+      sbThumb.classList.add('dragging');
+      sbDragPageIdx = pageIdxFromScrollClientY(e.touches[0].clientY, t);
+      updateStageScrollbar(t, sbDragPageIdx);
+      showScrollTip(t, sbDragPageIdx);
+      $('pageInput').value = sbDragPageIdx + 1;
+    }, { passive: false });
+    sbTrack.addEventListener('touchmove', (e) => {
+      const t = activeTab(); if (!sbDragging || !t || !e.touches.length) return;
+      e.preventDefault();
+      sbDragPageIdx = pageIdxFromScrollClientY(e.touches[0].clientY, t);
+      updateStageScrollbar(t, sbDragPageIdx);
+      showScrollTip(t, sbDragPageIdx);
+      $('pageInput').value = sbDragPageIdx + 1;
+      clearTimeout(sbDragTimer);
+      sbDragTimer = setTimeout(() => {
+        const cur = activeTab();
+        if (cur && cur.id === t.id && cur.pageIndex !== sbDragPageIdx) {
+          loadTabPage(cur, sbDragPageIdx, false, { preserveZoom: true, quietBusy: true });
+        }
+      }, 130);
+    }, { passive: false });
+    sbTrack.addEventListener('touchend', () => {
+      if (!sbDragging) return;
+      sbDragging = false; clearTimeout(sbDragTimer);
+      sbThumb.classList.remove('dragging'); sbTip.classList.add('hidden');
+      const t = activeTab();
+      if (t && t.pageIndex !== sbDragPageIdx) loadTabPage(t, sbDragPageIdx, false, { preserveZoom: true });
+    }, { passive: true });
+
+    // Touch support on Minimap
+    mmCanvas.addEventListener('touchstart', (e) => {
+      if (!e.touches.length) return;
+      e.preventDefault();
+      jumpFromMinimap(e.touches[0]);
+    }, { passive: false });
+    mmCanvas.addEventListener('touchmove', (e) => {
+      if (!e.touches.length) return;
+      e.preventDefault();
+      jumpFromMinimap(e.touches[0]);
+    }, { passive: false });
+
     // Keyboard shortcuts
     root.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('searchInput').focus(); $('searchInput').select(); return; }
@@ -1668,10 +1811,27 @@
     });
   }
 
+  // Android Native Streaming Bridge (serves PDFs directly via https://appassets.androidplatform.net/pdf/<id>)
+  root.__fpOpenAndroidPdf = async function (pdfId, fileName) {
+    try {
+      setBusy(true, `"${fileName || 'Document.pdf'}" लोड हो रही है…`);
+      const resp = await fetch(`/pdf/${encodeURIComponent(String(pdfId))}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      await openPdfBytes(fileName || 'Document.pdf', buf);
+    } catch (err) {
+      setBusy(false);
+      showToast(`PDF खोलने में त्रुटि: ${err && err.message ? err.message : err}`);
+    }
+  };
+
   async function bootstrap() {
     renderSidebar();
     resizeCanvas(false);
     wireEvents();
+    if (root.FastPlanAndroid && typeof root.FastPlanAndroid.onReady === 'function') {
+      try { root.FastPlanAndroid.onReady(); } catch (_) {}
+    }
     const invoke = getTauriInvoke();
     if (invoke) {
       try { await invoke('show_main_window'); } catch (_) {}

@@ -1,0 +1,277 @@
+package com.fastplanpdf.viewer;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.view.View;
+import android.view.WindowInsets;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class MainActivity extends Activity {
+    private static final String APP_HOST = "appassets.androidplatform.net";
+    private static final String APP_ORIGIN = "https://" + APP_HOST;
+    private static final int REQ_PICK_PDF = 1042;
+
+    private WebView webView;
+    private volatile boolean jsReady = false;
+    private final AtomicInteger pdfSeq = new AtomicInteger(1);
+    private final ConcurrentHashMap<String, Uri> pdfUris = new ConcurrentHashMap<>();
+    private final List<PendingPdf> pendingQueue = new ArrayList<>();
+
+    private static class PendingPdf {
+        final String id;
+        final String name;
+        PendingPdf(String id, String name) { this.id = id; this.name = name; }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#141518"));
+
+        // Safe-area insets for Android 15/16 edge-to-edge status bar & gesture navigation bar
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets sys = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                );
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+            } else {
+                v.setPadding(
+                        insets.getSystemWindowInsetLeft(),
+                        insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(),
+                        insets.getSystemWindowInsetBottom()
+                );
+            }
+            return insets;
+        });
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#141518"));
+        WebSettings ws = webView.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowContentAccess(false);
+        ws.setSupportZoom(false);
+        ws.setBuiltInZoomControls(false);
+        ws.setDisplayZoomControls(false);
+        ws.setUseWideViewPort(true);
+        ws.setLoadWithOverviewMode(true);
+        ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
+
+        webView.addJavascriptInterface(new AndroidBridge(), "FastPlanAndroid");
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri == null || !APP_HOST.equals(uri.getHost())) {
+                    return super.shouldInterceptRequest(view, request);
+                }
+                String path = uri.getPath();
+                if (path == null || "/".equals(path)) path = "/index.html";
+
+                // 1. Stream user-picked or Intent-opened PDFs directly from Android ContentResolver
+                if (path.startsWith("/pdf/")) {
+                    String pdfId = path.substring("/pdf/".length());
+                    Uri pdfUri = pdfUris.get(pdfId);
+                    if (pdfUri == null) return notFound();
+                    try {
+                        InputStream is = getContentResolver().openInputStream(pdfUri);
+                        if (is == null) return notFound();
+                        WebResourceResponse resp = new WebResourceResponse("application/pdf", null, is);
+                        Map<String, String> headers = new HashMap<>();
+                        headers.put("Access-Control-Allow-Origin", APP_ORIGIN);
+                        headers.put("Cache-Control", "no-store");
+                        resp.setResponseHeaders(headers);
+                        return resp;
+                    } catch (Exception ex) {
+                        return notFound();
+                    }
+                }
+
+                // 2. Serve bundled offline app assets (HTML, CSS, JS, pdf.js worker)
+                String rel = path.startsWith("/") ? path.substring(1) : path;
+                if (rel.contains("..")) return notFound();
+                try {
+                    InputStream is = getAssets().open("www/" + rel);
+                    String mime = guessMime(rel);
+                    String enc = (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) ? "UTF-8" : null;
+                    WebResourceResponse resp = new WebResourceResponse(mime, enc, is);
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Access-Control-Allow-Origin", APP_ORIGIN);
+                    resp.setResponseHeaders(headers);
+                    return resp;
+                } catch (Exception ex) {
+                    return notFound();
+                }
+            }
+        });
+
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+        setContentView(root);
+
+        handleIncomingIntent(getIntent());
+        webView.loadUrl(APP_ORIGIN + "/index.html");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
+            queuePdfUri(intent.getData());
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (uri != null) queuePdfUri(uri);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_PDF || resultCode != RESULT_OK || data == null) return;
+        ClipData clip = data.getClipData();
+        if (clip != null && clip.getItemCount() > 0) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) queuePdfUri(u);
+            }
+        } else if (data.getData() != null) {
+            queuePdfUri(data.getData());
+        }
+    }
+
+    private void queuePdfUri(Uri uri) {
+        String id = String.valueOf(pdfSeq.getAndIncrement());
+        String name = resolveDisplayName(uri);
+        pdfUris.put(id, uri);
+        synchronized (pendingQueue) {
+            if (!jsReady) {
+                pendingQueue.add(new PendingPdf(id, name));
+                return;
+            }
+        }
+        dispatchToJs(id, name);
+    }
+
+    private void dispatchToJs(String id, String name) {
+        String js = "window.__fpOpenAndroidPdf && window.__fpOpenAndroidPdf("
+                + JSONObject.quote(id) + ", " + JSONObject.quote(name) + ");";
+        runOnUiThread(() -> {
+            if (webView != null) webView.evaluateJavascript(js, null);
+        });
+    }
+
+    private String resolveDisplayName(Uri uri) {
+        if (uri == null) return "Document.pdf";
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.trim().isEmpty()) return n.trim();
+            }
+        } catch (Exception ignored) {}
+        String seg = uri.getLastPathSegment();
+        if (seg != null && !seg.trim().isEmpty()) {
+            int slash = seg.lastIndexOf('/');
+            return slash >= 0 ? seg.substring(slash + 1) : seg;
+        }
+        return "Document.pdf";
+    }
+
+    private static String guessMime(String path) {
+        String p = path.toLowerCase();
+        if (p.endsWith(".html") || p.endsWith(".htm")) return "text/html";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".js") || p.endsWith(".mjs")) return "application/javascript";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".wasm")) return "application/wasm";
+        return "application/octet-stream";
+    }
+
+    private static WebResourceResponse notFound() {
+        return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
+                null, new ByteArrayInputStream(new byte[0]));
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "(function(){var sb=document.getElementById('leftSidebar');if(sb&&!sb.classList.contains('hidden')&&window.innerWidth<820){document.getElementById('btnToggleSidebar').click();return 'handled';}var zm=document.getElementById('zoomMenu');if(zm&&!zm.classList.contains('hidden')){zm.classList.add('hidden');return 'handled';}return 'exit';})()",
+                    res -> {
+                        if (res == null || !res.contains("handled")) {
+                            runOnUiThread(MainActivity.super::onBackPressed);
+                        }
+                    }
+            );
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private class AndroidBridge {
+        @JavascriptInterface
+        public void pickPdf() {
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("application/pdf");
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                startActivityForResult(i, REQ_PICK_PDF);
+            });
+        }
+
+        @JavascriptInterface
+        public void onReady() {
+            List<PendingPdf> toFlush;
+            synchronized (pendingQueue) {
+                jsReady = true;
+                toFlush = new ArrayList<>(pendingQueue);
+                pendingQueue.clear();
+            }
+            for (PendingPdf p : toFlush) {
+                dispatchToJs(p.id, p.name);
+            }
+        }
+    }
+}

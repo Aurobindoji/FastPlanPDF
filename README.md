@@ -24,12 +24,13 @@
 
 ---
 
-## Download (Windows x64)
+## Download (Windows x64 & Android)
 
-Grab the latest lightweight desktop binaries from [**GitHub Releases**](https://github.com/Aurobindoji/FastPlanPDF/releases):
+Grab the latest lightweight binaries from [**GitHub Releases**](https://github.com/Aurobindoji/FastPlanPDF/releases):
 
-- **Installer (`~1.3 MiB`):** `FastPlanPDF-Setup-1.0.0.exe`
-- **Portable (`~3.0 MiB`):** `FastPlanPDF-Portable-1.0.0.exe`
+- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.0.0.exe`
+- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.0.0.exe`
+- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.0.0.apk` (with Pinch-to-Zoom, Touch-Pan & native *Open With PDF*)
 
 ---
 
