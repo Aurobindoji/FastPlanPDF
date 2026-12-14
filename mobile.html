@@ -53,7 +53,7 @@
     <div class="m-splash-spacer"></div>
     <div class="m-splash-foot">
       <div class="m-splash-bar"><span></span></div>
-      <div class="m-splash-ver">v1.1.0</div>
+      <div class="m-splash-ver">v1.1.1</div>
     </div>
   </div>
 
@@ -74,9 +74,10 @@
       <div class="m-home-hdr">
         <span class="logo-pdf">PDF</span>
         <h1>FastPlanPDF</h1>
+        <button id="mHomeLangBtn" class="m-lang-pill" type="button" title="Switch Language">हिन्दी / EN</button>
       </div>
       <div class="m-home-body">
-        <div class="m-home-sec">हाल की फ़ाइलें (Recent)</div>
+        <div id="mHomeSecTitle" class="m-home-sec">हाल की फ़ाइलें</div>
         <div id="mHomeRecents" class="m-recent-list"></div>
       </div>
       <button id="mFabOpen" class="m-fab" type="button" aria-label="Open PDF">
@@ -131,11 +132,25 @@
     <div class="m-drawer-actions">
       <button id="mBtnDrawerOpen" class="m-open-btn" type="button">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        <span>नई PDF खोलें (Open PDF)</span>
+        <span id="mDrawerOpenLbl">नई PDF खोलें</span>
       </button>
     </div>
-    <div class="m-drawer-sec">हाल की फ़ाइलें (Recent Files)</div>
+    <div id="mDrawerSecTitle" class="m-drawer-sec">हाल की फ़ाइलें</div>
     <div id="mDrawerRecents" class="m-drawer-list"></div>
+    <div class="m-drawer-foot">
+      <button id="mBtnUpdate" class="m-update-btn" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        <span id="mUpdateLbl">अपडेट जाँचें</span>
+        <span id="mUpdateVer" class="m-update-ver">v1.1.1</span>
+      </button>
+      <div class="m-lang-row">
+        <span id="mLangLabel" class="m-lang-lbl">भाषा</span>
+        <div class="m-lang-seg">
+          <button id="mLangHi" type="button" class="active">हिन्दी</button>
+          <button id="mLangEn" type="button">English</button>
+        </div>
+      </div>
+    </div>
   </aside>
 
   <!-- 5. Floating Bottom Page Pill (Tap to Jump to Any Page) -->
@@ -143,7 +158,7 @@
 
   <div id="mJumpSheet" class="m-jump-sheet hidden">
     <div class="m-jump-card">
-      <h3>पेज पर जाएँ (Go to Page)</h3>
+      <h3 id="mJumpTitle">पेज पर जाएँ</h3>
       <div class="m-jump-row">
         <input id="mJumpInput" class="m-jump-inp" type="text" inputmode="numeric" placeholder="1" />
         <span id="mJumpMax" class="m-jump-max">/ 1</span>
@@ -151,6 +166,17 @@
       <div class="m-jump-actions">
         <button id="mJumpCancel" class="m-btn-ghost" type="button">रद्द करें</button>
         <button id="mJumpGo" class="m-btn-primary" type="button">जाएँ</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="mUpdateSheet" class="m-jump-sheet hidden">
+    <div class="m-jump-card">
+      <h3 id="mUpdTitle">ऐप अपडेट</h3>
+      <div id="mUpdBody" class="m-upd-body"></div>
+      <div class="m-jump-actions">
+        <button id="mUpdClose" class="m-btn-ghost" type="button">बंद करें</button>
+        <button id="mUpdDownload" class="m-btn-primary hidden" type="button">डाउनलोड APK</button>
       </div>
     </div>
   </div>

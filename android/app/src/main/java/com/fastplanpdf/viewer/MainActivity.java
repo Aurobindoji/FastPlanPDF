@@ -24,8 +24,12 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -154,7 +158,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=4");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=5");
     }
 
     @Override
@@ -378,6 +382,91 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "शेयर करने में त्रुटि: " + ex.getMessage(), Toast.LENGTH_SHORT).show();
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String getAppVersion() {
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception ex) {
+                return "1.1.1";
+            }
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(String urlStr) {
+            if (urlStr == null || !urlStr.startsWith("https://")) return;
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(urlStr));
+                    startActivity(i);
+                } catch (Exception ex) {
+                    Toast.makeText(MainActivity.this, "लिंक खोलने में त्रुटि", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void checkForUpdates() {
+            new Thread(() -> {
+                JSONObject res = new JSONObject();
+                HttpURLConnection conn = null;
+                try {
+                    String curVer = getAppVersion();
+                    res.put("currentVersion", curVer);
+                    URL url = new URL("https://api.github.com/repos/Aurobindoji/FastPlanPDF/releases/latest");
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(9000);
+                    conn.setReadTimeout(9000);
+                    conn.setRequestProperty("Accept", "application/vnd.github+json");
+                    conn.setRequestProperty("User-Agent", "FastPlanPDF-Android/" + curVer);
+                    int code = conn.getResponseCode();
+                    if (code != 200) throw new Exception("HTTP " + code);
+                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    br.close();
+
+                    JSONObject rel = new JSONObject(sb.toString());
+                    String tag = rel.optString("tag_name", "v" + curVer);
+                    String htmlUrl = rel.optString("html_url", "https://github.com/Aurobindoji/FastPlanPDF/releases");
+                    String apkUrl = htmlUrl;
+                    String apkUpdated = "";
+                    JSONArray assets = rel.optJSONArray("assets");
+                    if (assets != null) {
+                        for (int i = 0; i < assets.length(); i++) {
+                            JSONObject a = assets.optJSONObject(i);
+                            if (a == null) continue;
+                            String nm = a.optString("name", "").toLowerCase();
+                            if (nm.endsWith(".apk")) {
+                                apkUrl = a.optString("browser_download_url", htmlUrl);
+                                apkUpdated = a.optString("updated_at", "");
+                                break;
+                            }
+                        }
+                    }
+                    res.put("ok", true);
+                    res.put("tag", tag);
+                    res.put("downloadUrl", apkUrl);
+                    res.put("releaseUrl", htmlUrl);
+                    res.put("updatedAt", apkUpdated);
+                } catch (Exception ex) {
+                    try {
+                        res.put("ok", false);
+                        res.put("error", ex.getMessage() != null ? ex.getMessage() : "Network error");
+                    } catch (Exception ignored) {}
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+                final String payload = res.toString();
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript("window.__fpOnUpdateResult && window.__fpOnUpdateResult(" + JSONObject.quote(payload) + ");", null);
+                    }
+                });
+            }).start();
         }
 
         @JavascriptInterface

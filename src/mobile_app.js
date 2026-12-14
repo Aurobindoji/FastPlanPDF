@@ -27,6 +27,93 @@
   let immersive = false;
   let searchOpen = false;
   let drawerOpen = false;
+  let lang = 'hi';
+  try {
+    const savedLang = localStorage.getItem('fp_mobile_lang');
+    if (savedLang === 'en' || savedLang === 'hi') lang = savedLang;
+  } catch (_) {}
+
+  const I18N = {
+    hi: {
+      recent: 'हाल की फ़ाइलें',
+      openPdf: 'नई PDF खोलें',
+      noRecent: 'अभी कोई हाल की PDF नहीं है',
+      noRecentSub: 'नई PDF खोलने के लिए + बटन दबाएँ',
+      searchPh: 'PDF में खोजें…',
+      goToPage: 'पेज पर जाएँ',
+      cancel: 'रद्द करें',
+      go: 'जाएँ',
+      langLabel: 'भाषा',
+      checkUpdate: 'अपडेट जाँचें',
+      checkingUpdate: 'अपडेट जाँचा जा रहा है…',
+      updateTitle: 'ऐप अपडेट',
+      updateClose: 'बंद करें',
+      updateDownload: 'APK डाउनलोड करें',
+      updateFound: 'GitHub पर नवीनतम रिलीज़ उपलब्ध है:',
+      updateErr: 'अपडेट जाँच नहीं हो सकी (इंटरनेट चेक करें): ',
+      loading: 'लोड हो रहा है…',
+      pageLbl: 'पेज',
+      invalidPdf: 'यह PDF एन्क्रिप्टेड या अमान्य है।',
+      shareOnlyAndroid: 'शेयर शीट केवल Android ऐप में उपलब्ध है',
+      openErr: 'PDF खोलने में त्रुटि: ',
+      errPrefix: 'त्रुटि: ',
+      locale: 'hi-IN'
+    },
+    en: {
+      recent: 'Recent Files',
+      openPdf: 'Open New PDF',
+      noRecent: 'No recent PDFs yet',
+      noRecentSub: 'Tap the + button to open a PDF',
+      searchPh: 'Search in PDF…',
+      goToPage: 'Go to Page',
+      cancel: 'Cancel',
+      go: 'Go',
+      langLabel: 'Language',
+      checkUpdate: 'Check for Updates',
+      checkingUpdate: 'Checking for updates…',
+      updateTitle: 'App Update',
+      updateClose: 'Close',
+      updateDownload: 'Download APK',
+      updateFound: 'Latest GitHub release available:',
+      updateErr: 'Update check failed (check internet): ',
+      loading: 'Loading…',
+      pageLbl: 'Page',
+      invalidPdf: 'This PDF is encrypted or invalid.',
+      shareOnlyAndroid: 'Share sheet is available in the Android app',
+      openErr: 'Failed to open PDF: ',
+      errPrefix: 'Error: ',
+      locale: 'en-IN'
+    }
+  };
+  const tr = (k) => (I18N[lang] && I18N[lang][k]) || I18N.hi[k] || k;
+
+  function applyLanguage() {
+    document.documentElement.lang = lang;
+    if ($('mHomeSecTitle')) $('mHomeSecTitle').textContent = tr('recent');
+    if ($('mDrawerSecTitle')) $('mDrawerSecTitle').textContent = tr('recent');
+    if ($('mDrawerOpenLbl')) $('mDrawerOpenLbl').textContent = tr('openPdf');
+    if ($('mLangLabel')) $('mLangLabel').textContent = tr('langLabel');
+    if ($('mUpdateLbl')) $('mUpdateLbl').textContent = tr('checkUpdate');
+    if ($('mUpdTitle')) $('mUpdTitle').textContent = tr('updateTitle');
+    if ($('mUpdClose')) $('mUpdClose').textContent = tr('updateClose');
+    if ($('mUpdDownload')) $('mUpdDownload').textContent = tr('updateDownload');
+    if ($('mSearchInput')) $('mSearchInput').placeholder = tr('searchPh');
+    if ($('mJumpTitle')) $('mJumpTitle').textContent = tr('goToPage');
+    if ($('mJumpCancel')) $('mJumpCancel').textContent = tr('cancel');
+    if ($('mJumpGo')) $('mJumpGo').textContent = tr('go');
+    if ($('mHomeLangBtn')) $('mHomeLangBtn').textContent = lang === 'hi' ? 'EN' : 'हिन्दी';
+    if ($('mLangHi')) $('mLangHi').classList.toggle('active', lang === 'hi');
+    if ($('mLangEn')) $('mLangEn').classList.toggle('active', lang === 'en');
+    renderRecentListInto($('mHomeRecents'));
+    if (drawerOpen) renderRecentListInto($('mDrawerRecents'));
+  }
+
+  function setLanguage(nextLang) {
+    lang = nextLang === 'en' ? 'en' : 'hi';
+    try { localStorage.setItem('fp_mobile_lang', lang); } catch (_) {}
+    applyLanguage();
+  }
+
   let rafId = 0, animId = 0, hdTimer = 0, toastTimer = 0, singleTapTimer = 0;
 
   const VECTOR_FONT_STACKS = {
@@ -514,8 +601,8 @@
             <line x1="8" y1="13" x2="16" y2="13"/>
             <line x1="8" y1="17" x2="13" y2="17"/>
           </svg>
-          <b>अभी कोई हाल की PDF नहीं है</b>
-          <span>नई PDF खोलने के लिए + बटन दबाएँ</span>
+          <b>${tr('noRecent')}</b>
+          <span>${tr('noRecentSub')}</span>
         </div>`;
       return;
     }
@@ -524,7 +611,7 @@
     items.forEach((it) => {
       const card = document.createElement('div');
       card.className = `m-recent-item${activeName && it.name === activeName ? ' current' : ''}`;
-      const dtStr = it.ts ? new Date(it.ts).toLocaleDateString('hi-IN', { day: 'numeric', month: 'short' }) : '';
+      const dtStr = it.ts ? new Date(it.ts).toLocaleDateString(tr('locale'), { day: 'numeric', month: 'short' }) : '';
       card.innerHTML = `
         <div class="m-recent-ic">PDF</div>
         <div class="m-recent-info">
@@ -603,7 +690,7 @@
 
   // --- PDF Open & Page Loading ---
   async function openPdfBytes(name, uint8Bytes, androidPdfId) {
-    setBusy(true, `"${name}" लोड हो रही है…`);
+    setBusy(true, tr('loading'));
     try {
       const next = {
         androidPdfId: androidPdfId || null,
@@ -632,7 +719,7 @@
       }
       if (!next.vecDoc && !next.rasDoc) {
         setBusy(false);
-        showToast('यह PDF एन्क्रिप्टेड या अमान्य है।');
+        showToast(tr('invalidPdf'));
         return;
       }
       docState = next;
@@ -643,7 +730,7 @@
       setBusy(false);
     } catch (err) {
       setBusy(false);
-      showToast(`त्रुटि: ${err && err.message ? err.message : err}`);
+      showToast(`${tr('errPrefix')}${err && err.message ? err.message : err}`);
     }
   }
 
@@ -660,7 +747,7 @@
     d.rasPage = null;
     d._vecCache = null;
 
-    if (!autoPickMode) setBusy(true, `पेज ${pIdx + 1}/${d.pageCount}…`);
+    if (!autoPickMode) setBusy(true, `${tr('pageLbl')} ${pIdx + 1}/${d.pageCount}…`);
     updateScrollbar(pIdx);
 
     let vecOk = false;
@@ -773,10 +860,59 @@
       e.target.value = '';
     });
 
-    // ☰ Hamburger Menu & Recent Files Drawer
+    // ☰ Hamburger Menu, Recent Files Drawer & HI/EN Language Switcher
     $('mBtnMenu').addEventListener('click', () => setDrawerOpen(true));
     $('mBtnDrawerClose').addEventListener('click', () => setDrawerOpen(false));
     $('mDrawerBackdrop').addEventListener('click', () => setDrawerOpen(false));
+    if ($('mLangHi')) $('mLangHi').addEventListener('click', () => setLanguage('hi'));
+    if ($('mLangEn')) $('mLangEn').addEventListener('click', () => setLanguage('en'));
+    if ($('mHomeLangBtn')) $('mHomeLangBtn').addEventListener('click', () => setLanguage(lang === 'hi' ? 'en' : 'hi'));
+
+    // Check for Updates (GitHub Releases)
+    let pendingUpdateUrl = '';
+    const closeUpd = () => $('mUpdateSheet').classList.add('hidden');
+    if ($('mUpdClose')) $('mUpdClose').addEventListener('click', closeUpd);
+    if ($('mUpdateSheet')) $('mUpdateSheet').addEventListener('click', (e) => { if (e.target === $('mUpdateSheet')) closeUpd(); });
+    if ($('mUpdDownload')) $('mUpdDownload').addEventListener('click', () => {
+      closeUpd();
+      if (!pendingUpdateUrl) return;
+      if (root.FastPlanAndroid && typeof root.FastPlanAndroid.openExternalUrl === 'function') {
+        root.FastPlanAndroid.openExternalUrl(pendingUpdateUrl);
+      } else {
+        root.open(pendingUpdateUrl, '_blank');
+      }
+    });
+    root.__fpOnUpdateResult = function (jsonStr) {
+      try {
+        const res = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        if (!res || !res.ok) {
+          showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
+          return;
+        }
+        pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
+        const dt = res.updatedAt ? new Date(res.updatedAt).toLocaleDateString(tr('locale'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+        $('mUpdBody').innerHTML = `${tr('updateFound')}<br/><br/><b>${res.tag || 'Latest'}</b>${dt ? ' &nbsp;•&nbsp; ' + dt : ''}<br/><span style="font-size:11.5px;color:#94a3b8">${lang === 'hi' ? 'वर्तमान वर्ज़न' : 'Installed'}: v${res.currentVersion || '1.1.1'}</span>`;
+        $('mUpdDownload').classList.remove('hidden');
+        $('mUpdateSheet').classList.remove('hidden');
+      } catch (err) {
+        showToast(`${tr('updateErr')}${err && err.message ? err.message : err}`);
+      }
+    };
+    if ($('mBtnUpdate')) $('mBtnUpdate').addEventListener('click', () => {
+      setDrawerOpen(false);
+      showToast(tr('checkingUpdate'), 2000);
+      if (root.FastPlanAndroid && typeof root.FastPlanAndroid.checkForUpdates === 'function') {
+        root.FastPlanAndroid.checkForUpdates();
+      } else {
+        fetch('https://api.github.com/repos/Aurobindoji/FastPlanPDF/releases/latest')
+          .then((r) => r.json())
+          .then((rel) => {
+            const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.1', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+          })
+          .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
+      }
+    });
 
     // 🔍 Magnifying Glass Search
     $('mBtnSearch').addEventListener('click', () => setSearchOpen(true));
@@ -796,7 +932,7 @@
       if (root.FastPlanAndroid && typeof root.FastPlanAndroid.sharePdf === 'function' && docState.androidPdfId) {
         root.FastPlanAndroid.sharePdf(String(docState.androidPdfId), docState.name);
       } else {
-        showToast('शेयर शीट केवल Android ऐप में उपलब्ध है');
+        showToast(tr('shareOnlyAndroid'));
       }
     });
 
@@ -912,7 +1048,7 @@
       return Math.round(frac * Math.max(0, (docState.pageCount || 1) - 1));
     };
     const showTip = (idx) => {
-      tip.textContent = `Page ${idx + 1} / ${docState.pageCount}`;
+      tip.textContent = `${tr('pageLbl')} ${idx + 1} / ${docState.pageCount}`;
       tip.style.top = `${Math.max(4, Math.min((track.clientHeight || 300) - 28, parseFloat(thumb.style.top) || 0))}px`;
       tip.classList.remove('hidden');
     };
@@ -956,7 +1092,7 @@
         await openPdfBytes(fileName || 'Document.pdf', buf, String(pdfId));
       } catch (err) {
         setBusy(false);
-        showToast(`PDF खोलने में त्रुटि: ${err && err.message ? err.message : err}`);
+        showToast(`${tr('openErr')}${err && err.message ? err.message : err}`);
       } finally {
         incomingPdfPromise = null;
         maybeFinishSplash();
@@ -967,6 +1103,7 @@
   };
 
   root.__fpHandleAndroidBack = function () {
+    if ($('mUpdateSheet') && !$('mUpdateSheet').classList.contains('hidden')) { $('mUpdateSheet').classList.add('hidden'); return 'handled'; }
     if (!$('mJumpSheet').classList.contains('hidden')) { $('mJumpSheet').classList.add('hidden'); return 'handled'; }
     if (drawerOpen) { setDrawerOpen(false); return 'handled'; }
     if (searchOpen) { setSearchOpen(false); return 'handled'; }
@@ -974,6 +1111,7 @@
   };
 
   function bootstrap() {
+    applyLanguage();
     resizeCanvas(false);
     wireEvents();
     // Play full smooth 1.6s animated splash while incoming PDF preloads silently behind it!
