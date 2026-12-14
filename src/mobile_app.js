@@ -44,6 +44,10 @@
       cancel: 'रद्द करें',
       go: 'जाएँ',
       langLabel: 'भाषा',
+      aboutApp: 'ऐप के बारे में',
+      aboutDesc: 'बड़े इंजीनियरिंग प्लान (A0/A1 AutoCAD, GIS) और सैकड़ों पेजों की PDF के लिए 60 FPS वेक्टर व HD रास्टर व्यूअर।',
+      aboutTrust: '100% ऑफ़लाइन • शून्य ट्रैकिंग • शून्य विज्ञापन',
+      otherAppsHdr: 'अन्य ऐप्स भी देखें — पूर्ण ऑफ़लाइन, शून्य ट्रैकिंग, शून्य विज्ञापन',
       checkUpdate: 'अपडेट जाँचें',
       checkingUpdate: 'अपडेट जाँचा जा रहा है…',
       updateTitle: 'ऐप अपडेट',
@@ -70,6 +74,10 @@
       cancel: 'Cancel',
       go: 'Go',
       langLabel: 'Language',
+      aboutApp: 'About App',
+      aboutDesc: 'Ultra-fast 60 FPS CAD vector & HD raster PDF viewer for large engineering plans and multi-page documents.',
+      aboutTrust: 'Full Offline • Zero Telemetry Tracking • Zero Ads',
+      otherAppsHdr: 'Check out other apps — Full Offline, Zero Telemetry Tracking, Zero Ads',
       checkUpdate: 'Check for Updates',
       checkingUpdate: 'Checking for updates…',
       updateTitle: 'App Update',
@@ -99,6 +107,11 @@
     if ($('mUpdTitle')) $('mUpdTitle').textContent = tr('updateTitle');
     if ($('mUpdClose')) $('mUpdClose').textContent = tr('updateClose');
     if ($('mUpdDownload')) $('mUpdDownload').textContent = tr('updateDownload');
+    if ($('mAboutLbl')) $('mAboutLbl').textContent = tr('aboutApp');
+    if ($('mAboutDesc')) $('mAboutDesc').textContent = tr('aboutDesc');
+    if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
+    if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
+    if ($('mAboutClose')) $('mAboutClose').textContent = tr('updateClose');
     if ($('mSearchInput')) $('mSearchInput').placeholder = tr('searchPh');
     if ($('mJumpTitle')) $('mJumpTitle').textContent = tr('goToPage');
     if ($('mJumpCancel')) $('mJumpCancel').textContent = tr('cancel');
@@ -883,6 +896,61 @@
     if ($('mLangEn')) $('mLangEn').addEventListener('click', () => setLanguage('en'));
     if ($('mHomeLangBtn')) $('mHomeLangBtn').addEventListener('click', () => setLanguage(lang === 'hi' ? 'en' : 'hi'));
 
+    // About App & Other Offline Apps Modal
+    const OTHER_APPS = [
+      {
+        name: 'FastPlanDWG',
+        url: 'https://github.com/Aurobindoji/FastPlanDWG/releases/latest',
+        hi: 'लेयर्स, माप (OSNAP), सर्च और 360° रोटेशन के साथ हल्का 60 FPS ऑफ़लाइन AutoCAD .dwg/.dxf व्यूअर।',
+        en: 'Lightweight 60 FPS offline AutoCAD .dwg & .dxf viewer with layers, OSNAP measure, search & 360° rotation.'
+      },
+      {
+        name: 'GPS Photo Stamp',
+        url: 'https://github.com/Aurobindoji/gps-photo-stamp/releases/latest',
+        hi: 'लाइव GPS कैमरा और गैलरी फ़ोटो पर लोकेशन, कोऑर्डिनेट, समय, मौसम व EXIF स्टैम्प लगाने का ऐप।',
+        en: 'Live GPS camera & gallery stamper with editable location, coordinates, timestamp, weather & EXIF.'
+      },
+      {
+        name: 'FileSetu',
+        url: 'https://github.com/Aurobindoji/FileSetu/releases/latest',
+        hi: 'बिना इंटरनेट Wi-Fi/हॉटस्पॉट/USB से PC ↔ Android तेज़ फ़ाइल ट्रांसफ़र (केवल PC ब्राउज़र से) व MB रजिस्टर।',
+        en: 'Offline PC ↔ Android file transfer over Wi-Fi/Hotspot/USB using only a PC browser, plus MB Register.'
+      }
+    ];
+    const openAbout = () => {
+      setDrawerOpen(false);
+      if ($('mAboutDesc')) $('mAboutDesc').textContent = tr('aboutDesc');
+      if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
+      if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
+      const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.5';
+      if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
+      const list = $('mOtherAppsList');
+      if (list) {
+        list.innerHTML = '';
+        OTHER_APPS.forEach((app) => {
+          const item = document.createElement('div');
+          item.className = 'm-other-item';
+          item.innerHTML = '<div class="m-other-body"><div class="m-other-name"></div><div class="m-other-desc"></div></div><span class="m-other-arrow">↗</span>';
+          item.querySelector('.m-other-name').textContent = app.name;
+          item.querySelector('.m-other-desc').textContent = lang === 'hi' ? app.hi : app.en;
+          item.addEventListener('click', () => {
+            if (root.FastPlanAndroid && typeof root.FastPlanAndroid.openExternalUrl === 'function') {
+              root.FastPlanAndroid.openExternalUrl(app.url);
+            } else {
+              root.open(app.url, '_blank');
+            }
+          });
+          list.appendChild(item);
+        });
+      }
+      if ($('mAboutSheet')) $('mAboutSheet').classList.remove('hidden');
+    };
+    const closeAbout = () => { if ($('mAboutSheet')) $('mAboutSheet').classList.add('hidden'); };
+    if ($('mBtnAbout')) $('mBtnAbout').addEventListener('click', openAbout);
+    if ($('mAboutClose')) $('mAboutClose').addEventListener('click', closeAbout);
+    if ($('mAboutSheet')) $('mAboutSheet').addEventListener('click', (e) => { if (e.target === $('mAboutSheet')) closeAbout(); });
+
     // Check for Updates (GitHub Releases)
     let pendingUpdateUrl = '';
     const closeUpd = () => $('mUpdateSheet').classList.add('hidden');
@@ -912,7 +980,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.4').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.5').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -940,7 +1008,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.4', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.5', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -1142,6 +1210,7 @@
   };
 
   root.__fpHandleAndroidBack = function () {
+    if ($('mAboutSheet') && !$('mAboutSheet').classList.contains('hidden')) { $('mAboutSheet').classList.add('hidden'); return 'handled'; }
     if ($('mUpdateSheet') && !$('mUpdateSheet').classList.contains('hidden')) { $('mUpdateSheet').classList.add('hidden'); return 'handled'; }
     if (!$('mJumpSheet').classList.contains('hidden')) { $('mJumpSheet').classList.add('hidden'); return 'handled'; }
     if (drawerOpen) { setDrawerOpen(false); return 'handled'; }
