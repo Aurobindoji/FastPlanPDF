@@ -1,0 +1,16 @@
+{
+  "name": "fastplanpdf",
+  "version": "1.0.0",
+  "description": "FastPlanPDF — 60 FPS CAD-Speed Standalone Engineering PDF Viewer (Vector Spatial Index + HD Raster Hybrid, Minimap, Ctrl+F Pinpoint, OCG Layers & Measure)",
+  "author": "FastPlanPDF",
+  "license": "MIT",
+  "scripts": {
+    "test": "node tests/fastplanpdf.test.js",
+    "prepare:web": "node scripts/prepare-web.js",
+    "build:tauri": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
+    "pdfjs-dist": "^3.11.174"
+  }
+}

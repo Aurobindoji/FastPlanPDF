@@ -1,0 +1,1353 @@
+/**
+ * FastPlanPDF v1.1 — PDF24-Style 60 FPS CAD Engineering PDF Reader
+ *  - Exact PDF /Rotate (0/90/180/270) baked cleanly into upright sheet coordinates
+ *  - Hybrid 120 FPS Full-Sheet Backing Cache + 60 FPS Spatial-Grid Live Vectors (handles 200k+ lines smoothly!)
+ *  - Bundled Offline pdf.js HD Raster mode + Progressive HD Zoom Patches
+ *  - PDF24-Style Left Rail & Collapsible Sidebar (Thumbnails, Layers, Info, Settings + Placeholders)
+ *  - ResizeObserver pixel-exact canvas sync (zero cut-off on maximize or sidebar toggle!)
+ */
+(function (root) {
+  'use strict';
+
+  const VectorEngine = root.FP && root.FP.VectorEngine;
+  const RasterEngine = root.FP && root.FP.RasterEngine;
+
+  const MIN_ZOOM = 0.03;
+  const MAX_ZOOM = 120.0;
+
+  const state = {
+    tabs: [],
+    activeTabId: null,
+    paperTheme: 'white', // 'white' (PDF24 crisp white paper) | 'cad-dark' (AutoCAD dark sheet)
+    lang: 'hi',
+    sidebarOpen: true,
+    activePanel: 'thumbs', // 'thumbs' | 'layers' | 'bookmarks' | 'attach' | 'info' | 'annotate' | 'sign' | 'settings'
+    showMinimap: true,
+    measureActive: false,
+    rafId: 0,
+    hdTimer: 0,
+    animId: 0
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('mainCanvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const mmCanvas = $('minimapCanvas');
+  const mmCtx = mmCanvas.getContext('2d', { alpha: false });
+  const stageWrap = $('stageWrap');
+
+  let viewW = 900, viewH = 600, dpr = 1;
+  let dragging = false, dragStart = null, dragViewStart = null;
+  let mmDragging = false;
+  let mouseWorld = null;
+  let toastTimer = 0;
+
+  function activeTab() {
+    return state.tabs.find((t) => t.id === state.activeTabId) || null;
+  }
+
+  function showToast(msg, ms = 3000) {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+  }
+
+  function setBusy(on, text) {
+    const el = $('busyPill');
+    if (!el) return;
+    if (text) $('busyText').textContent = text;
+    el.classList.toggle('hidden', !on);
+  }
+
+  function getTauriInvoke() {
+    return (root.__TAURI__ && root.__TAURI__.core && root.__TAURI__.core.invoke) || null;
+  }
+
+  function base64ToUint8(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  // --- Coordinate & Rotation Helpers (user extra rotation on top of already-upright page!) ---
+  function pageDims(tab) {
+    const p = tab && (tab.mode === 'vector' ? tab.vecPage : tab.rasPage);
+    if (!p) return { w: 842, h: 595, rawW: 842, rawH: 595 };
+    const rot = (((tab.userRot || 0) % 360) + 360) % 360;
+    return (rot === 90 || rot === 270)
+      ? { w: p.pageH, h: p.pageW, rawW: p.pageW, rawH: p.pageH }
+      : { w: p.pageW, h: p.pageH, rawW: p.pageW, rawH: p.pageH };
+  }
+
+  function rawToRot(rx, ry, tab) {
+    const d = pageDims(tab);
+    const rot = (((tab.userRot || 0) % 360) + 360) % 360;
+    if (rot === 90) return { x: d.rawH - ry, y: rx };
+    if (rot === 180) return { x: d.rawW - rx, y: d.rawH - ry };
+    if (rot === 270) return { x: ry, y: d.rawW - rx };
+    return { x: rx, y: ry };
+  }
+
+  function rotToRaw(rx, ry, tab) {
+    const d = pageDims(tab);
+    const rot = (((tab.userRot || 0) % 360) + 360) % 360;
+    if (rot === 90) return { x: ry, y: d.rawH - rx };
+    if (rot === 180) return { x: d.rawW - rx, y: d.rawH - ry };
+    if (rot === 270) return { x: d.rawW - ry, y: rx };
+    return { x: rx, y: ry };
+  }
+
+  function applyRotCanvas(c, tab, scale) {
+    const d = pageDims(tab);
+    const rot = (((tab.userRot || 0) % 360) + 360) % 360;
+    c.scale(scale, scale);
+    if (rot === 90) { c.translate(d.rawH, 0); c.rotate(Math.PI / 2); }
+    else if (rot === 180) { c.translate(d.rawW, d.rawH); c.rotate(Math.PI); }
+    else if (rot === 270) { c.translate(0, d.rawW); c.rotate(-Math.PI / 2); }
+  }
+
+  function worldToScreen(wx, wy, tab) {
+    const v = tab.view;
+    return { x: wx * v.zoom + v.x, y: wy * v.zoom + v.y };
+  }
+
+  function screenToWorld(sx, sy, tab) {
+    const v = tab.view;
+    const z = Math.max(MIN_ZOOM, v.zoom || 1);
+    return { x: (sx - v.x) / z, y: (sy - v.y) / z };
+  }
+
+  function fitPage(tab) {
+    if (!tab) return;
+    const d = pageDims(tab);
+    const pad = 22;
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min((viewW - pad * 2) / Math.max(10, d.w), (viewH - pad * 2) / Math.max(10, d.h))));
+    tab.view.zoom = z;
+    tab.view.x = (viewW - d.w * z) * 0.5;
+    tab.view.y = (viewH - d.h * z) * 0.5;
+    updateZoomReadout();
+    scheduleRender();
+    scheduleHdPatch();
+  }
+
+  function fitWidth(tab) {
+    if (!tab) return;
+    const d = pageDims(tab);
+    const pad = 24;
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, (viewW - pad * 2) / Math.max(10, d.w)));
+    tab.view.zoom = z;
+    tab.view.x = (viewW - d.w * z) * 0.5;
+    tab.view.y = 16;
+    updateZoomReadout();
+    scheduleRender();
+    scheduleHdPatch();
+  }
+
+  function zoomAt(sx, sy, factor) {
+    const tab = activeTab();
+    if (!tab) return;
+    const oldZ = tab.view.zoom || 1;
+    const newZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, oldZ * factor));
+    if (Math.abs(newZ - oldZ) < 1e-9) return;
+    const wx = (sx - tab.view.x) / oldZ;
+    const wy = (sy - tab.view.y) / oldZ;
+    tab.view.zoom = newZ;
+    tab.view.x = sx - wx * newZ;
+    tab.view.y = sy - wy * newZ;
+    updateZoomReadout();
+    scheduleRender();
+    scheduleHdPatch();
+  }
+
+  function zoomToRawPoint(rx, ry, targetFontPx, tab) {
+    const t = tab || activeTab();
+    if (!t) return;
+    const pt = rawToRot(rx, ry, t);
+    const d = pageDims(t);
+    const fitZ = Math.min(viewW / Math.max(10, d.w), viewH / Math.max(10, d.h));
+    const idealZ = targetFontPx ? Math.max(fitZ * 3.5, Math.min(40, 22 / Math.max(1.5, targetFontPx))) : Math.max(fitZ * 6, 4.0);
+    t.view.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, idealZ));
+    t.view.x = viewW * 0.5 - pt.x * t.view.zoom;
+    t.view.y = viewH * 0.5 - pt.y * t.view.zoom;
+    updateZoomReadout();
+    scheduleRender();
+    scheduleHdPatch();
+  }
+
+  function isNearBlack(hex) {
+    const s = String(hex || '').replace('#', '');
+    if (s.length !== 6) return false;
+    return (parseInt(s.slice(0, 2), 16) + parseInt(s.slice(2, 4), 16) + parseInt(s.slice(4, 6), 16)) < 110;
+  }
+
+  function isNearWhite(hex) {
+    const s = String(hex || '').replace('#', '');
+    if (s.length !== 6) return false;
+    return parseInt(s.slice(0, 2), 16) > 230 && parseInt(s.slice(2, 4), 16) > 230 && parseInt(s.slice(4, 6), 16) > 230;
+  }
+
+  const RASTER_DARK_FILTER = 'invert(0.91) hue-rotate(180deg) contrast(1.06)';
+
+  function drawVectorText(c, tx, col) {
+    const fSize = tx.fontSize || 1;
+    // Avoid Chromium/Skia sub-1px font hinting distortion by rendering at >= 12px and inverse-scaling!
+    const up = fSize < 12 ? (12 / Math.max(0.15, fSize)) : 1;
+    const drawFs = fSize * up;
+    const fam = tx.fontFamily === 'serif'
+      ? 'Georgia, "Times New Roman", serif'
+      : (tx.fontFamily === 'mono' ? 'Consolas, "Courier New", monospace' : 'Arial, "Segoe UI", Helvetica, sans-serif');
+    const style = tx.fontItalic ? 'italic ' : '';
+    const weight = tx.fontWeight || '400';
+    const sx = (tx.scaleXRatio && Math.abs(tx.scaleXRatio - 1) > 0.03) ? tx.scaleXRatio : 1;
+    c.fillStyle = col;
+    c.font = `${style}${weight} ${drawFs.toFixed(2)}px ${fam}`;
+    const hasRot = Math.abs(tx.angleRad || 0) > 0.005;
+    if (hasRot || up !== 1 || sx !== 1) {
+      c.save();
+      c.translate(tx.x, tx.y);
+      if (hasRot) c.rotate(tx.angleRad);
+      if (up !== 1 || sx !== 1) c.scale(sx / up, 1 / up);
+      c.fillText(tx.text, 0, 0);
+      c.restore();
+    } else {
+      c.fillText(tx.text, tx.x, tx.y);
+    }
+  }
+
+  // --- Full-Sheet Offscreen Vector Backing Cache (~2200px) -> 120 FPS Zoomed-Out Panning even on 200k+ lines! ---
+  function rebuildVectorSheetCache(tab) {
+    if (!tab || !tab.vecPage) return;
+    const vp = tab.vecPage;
+    const isCadDark = state.paperTheme === 'cad-dark';
+    const maxDim = Math.max(vp.pageW, vp.pageH);
+    const sc = Math.min(2.0, Math.max(0.45, 2200 / Math.max(100, maxDim)));
+    const cw = Math.max(10, Math.round(vp.pageW * sc));
+    const ch = Math.max(10, Math.round(vp.pageH * sc));
+    const cv = document.createElement('canvas');
+    cv.width = cw; cv.height = ch;
+    const c = cv.getContext('2d', { alpha: false });
+    c.fillStyle = isCadDark ? '#161b22' : '#ffffff';
+    c.fillRect(0, 0, cw, ch);
+
+    const hidden = tab.hiddenLayers || new Set();
+    c.save();
+    c.scale(sc, sc);
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+
+    // 1. Solid Fills (batched by color + fillRule + seam)
+    if (vp.fills && vp.fills.length) {
+      const fBatches = new Map();
+      for (let i = 0; i < vp.fills.length; i++) {
+        const fl = vp.fills[i];
+        if (!fl || hidden.has(fl.layer)) continue;
+        let col = fl.rgbHex || '#000000';
+        if (isCadDark) {
+          if (isNearWhite(col)) col = '#161b22';
+          else if (isNearBlack(col)) col = '#e2e8f0';
+        }
+        const bk = `${col}|${fl.rule}|${fl.seam ? 1 : 0}`;
+        let b = fBatches.get(bk);
+        if (!b) { b = { col, rule: fl.rule, seam: fl.seam, list: [] }; fBatches.set(bk, b); }
+        b.list.push(fl.polys);
+      }
+      fBatches.forEach((b) => {
+        c.fillStyle = b.col;
+        if (b.seam) {
+          c.strokeStyle = b.col;
+          c.lineWidth = 0.65 / sc;
+        }
+        for (let i = 0; i < b.list.length; i++) {
+          const polys = b.list[i];
+          c.beginPath();
+          for (let p = 0; p < polys.length; p++) {
+            const pts = polys[p];
+            c.moveTo(pts[0].x, pts[0].y);
+            for (let k = 1; k < pts.length; k++) c.lineTo(pts[k].x, pts[k].y);
+            c.closePath();
+          }
+          c.fill(b.rule);
+          if (b.seam) c.stroke();
+        }
+      });
+    }
+
+    // 2. Strokes (exact PDF hairlines w=0 vs physical lineWidth)
+    const batches = new Map();
+    for (let i = 0; i < vp.lines.length; i++) {
+      const ln = vp.lines[i];
+      if (hidden.has(ln.layer)) continue;
+      let col = ln.rgbHex || '#000000';
+      if (isCadDark && isNearBlack(col)) col = '#e2e8f0';
+      else if (!isCadDark && isNearWhite(col)) col = '#334155';
+      const lwPx = ln.lw === 0 ? 0.85 : Math.max(0.65, Math.min(20, ln.lw * sc));
+      const bk = `${col}|${lwPx.toFixed(1)}`;
+      let b = batches.get(bk);
+      if (!b) { b = { col, lw: lwPx / sc, list: [] }; batches.set(bk, b); }
+      b.list.push(ln.pts);
+    }
+    batches.forEach((b) => {
+      c.strokeStyle = b.col;
+      c.lineWidth = b.lw;
+      c.beginPath();
+      for (let i = 0; i < b.list.length; i++) {
+        const pts = b.list[i];
+        c.moveTo(pts[0].x, pts[0].y);
+        for (let k = 1; k < pts.length; k++) c.lineTo(pts[k].x, pts[k].y);
+      }
+      c.stroke();
+    });
+
+    // 3. Draw legible heading/title/zone texts onto backing cache too!
+    c.textAlign = 'left';
+    c.textBaseline = 'alphabetic';
+    for (let i = 0; i < vp.texts.length; i++) {
+      const tx = vp.texts[i];
+      if (!tx || tx.hidden || hidden.has(tx.layer)) continue;
+      if (tx.fontSize * sc < 3.6) continue;
+      let col = tx.rgbHex || '#000000';
+      if (isCadDark && isNearBlack(col)) col = '#f1f5f9';
+      else if (!isCadDark && isNearWhite(col)) col = '#1e293b';
+      drawVectorText(c, tx, col);
+    }
+    c.restore();
+
+    tab._vecCache = cv;
+    tab._vecCacheScale = sc;
+    tab._vecCacheTheme = state.paperTheme;
+  }
+
+  function rebuildMinimapCache(tab) {
+    if (!tab) return;
+    const mw = 212, mh = 142;
+    const cv = document.createElement('canvas');
+    cv.width = mw; cv.height = mh;
+    const c = cv.getContext('2d', { alpha: false });
+    c.fillStyle = '#1b1c1f';
+    c.fillRect(0, 0, mw, mh);
+
+    const d = pageDims(tab);
+    const pad = 6;
+    const sc = Math.min((mw - pad * 2) / Math.max(10, d.w), (mh - pad * 2) / Math.max(10, d.h));
+    const ox = (mw - d.w * sc) * 0.5;
+    const oy = (mh - d.h * sc) * 0.5;
+    tab._mmTransform = { sc, ox, oy, w: d.w, h: d.h };
+
+    const srcCanvas = (tab.mode === 'raster' && tab.rasPage && tab.rasPage.canvas)
+      ? tab.rasPage.canvas
+      : (tab._vecCache || null);
+    if (srcCanvas) {
+      c.save();
+      c.translate(ox, oy);
+      applyRotCanvas(c, tab, sc);
+      if (tab.mode === 'raster' && state.paperTheme === 'cad-dark') c.filter = RASTER_DARK_FILTER;
+      c.drawImage(srcCanvas, 0, 0, d.rawW, d.rawH);
+      c.restore();
+    } else {
+      c.fillStyle = state.paperTheme === 'cad-dark' ? '#161b22' : '#ffffff';
+      c.fillRect(ox, oy, d.w * sc, d.h * sc);
+    }
+    tab._mmCache = cv;
+    tab._mmTheme = state.paperTheme;
+    tab._mmMode = tab.mode;
+    tab._mmRot = tab.userRot || 0;
+  }
+
+  // --- Main 60-120 FPS Renderer ---
+  function renderNow() {
+    const tab = activeTab();
+    const isCadDark = state.paperTheme === 'cad-dark';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = isCadDark ? '#12161f' : '#2e3036';
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    if (!tab) return;
+    const d = pageDims(tab);
+    const v = tab.view;
+
+    // Sheet drop shadow + crisp background
+    const s0 = worldToScreen(0, 0, tab);
+    const sw = d.w * v.zoom, sh = d.h * v.zoom;
+    ctx.save();
+    ctx.fillStyle = isCadDark ? '#161b22' : '#ffffff';
+    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+    ctx.shadowBlur = 16;
+    ctx.fillRect(s0.x, s0.y, sw, sh);
+    ctx.restore();
+
+    if (tab.mode === 'raster' && tab.rasPage) {
+      const rp = tab.rasPage;
+      ctx.save();
+      ctx.translate(v.x, v.y);
+      applyRotCanvas(ctx, tab, v.zoom);
+      ctx.imageSmoothingEnabled = v.zoom < 3.5;
+      if (isCadDark) ctx.filter = RASTER_DARK_FILTER;
+      if (rp.canvas) ctx.drawImage(rp.canvas, 0, 0, rp.pageW, rp.pageH);
+      if (rp.hdPatch && rp.hdPatch.canvas) {
+        const hp = rp.hdPatch;
+        ctx.drawImage(hp.canvas, hp.minX, hp.minY, hp.maxX - hp.minX, hp.maxY - hp.minY);
+      }
+      ctx.restore();
+    } else if (tab.vecPage) {
+      const vp = tab.vecPage;
+      if (!tab._vecCache || tab._vecCacheTheme !== state.paperTheme) {
+        rebuildVectorSheetCache(tab);
+      }
+      const c0 = screenToWorld(0, 0, tab);
+      const c1 = screenToWorld(viewW, viewH, tab);
+      const rawCs = [rotToRaw(c0.x, c0.y, tab), rotToRaw(c1.x, c0.y, tab), rotToRaw(c1.x, c1.y, tab), rotToRaw(c0.x, c1.y, tab)];
+      const visMinX = Math.min(rawCs[0].x, rawCs[1].x, rawCs[2].x, rawCs[3].x);
+      const visMaxX = Math.max(rawCs[0].x, rawCs[1].x, rawCs[2].x, rawCs[3].x);
+      const visMinY = Math.min(rawCs[0].y, rawCs[1].y, rawCs[2].y, rawCs[3].y);
+      const visMaxY = Math.max(rawCs[0].y, rawCs[1].y, rawCs[2].y, rawCs[3].y);
+
+      const cell = vp.gridCell || 20;
+      const gx0 = Math.floor(visMinX / cell), gx1 = Math.floor(visMaxX / cell);
+      const gy0 = Math.floor(visMinY / cell), gy1 = Math.floor(visMaxY / cell);
+      const cellSpan = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+
+      // LOD: If zoomed out on huge 40k+ line sheets (or cache is already >= screen resolution), blit cached canvas at 120 FPS!
+      const useFastCache = Boolean(
+        tab._vecCache && (
+          (vp.lines.length > 25000 && v.zoom * dpr <= (tab._vecCacheScale || 0.7) * 1.15) ||
+          (vp.lines.length > 50000 && dragging && cellSpan > 1200)
+        )
+      );
+
+      if (useFastCache) {
+        ctx.save();
+        ctx.translate(v.x, v.y);
+        applyRotCanvas(ctx, tab, v.zoom);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(tab._vecCache, 0, 0, vp.pageW, vp.pageH);
+        ctx.restore();
+      } else {
+        // Live razor-sharp spatial-grid fills + vectors + crisp texts at ANY zoom up to 12,000%!
+        const hidden = tab.hiddenLayers || new Set();
+        const fillBatches = new Map();
+        if (vp.fills && vp.fills.length && vp.fillGrid) {
+          const seenFill = new Uint8Array(vp.fills.length);
+          const addFillIdx = (idx) => {
+            if (seenFill[idx]) return;
+            seenFill[idx] = 1;
+            const fl = vp.fills[idx];
+            if (!fl || hidden.has(fl.layer)) return;
+            if (fl.maxX < visMinX || fl.minX > visMaxX || fl.maxY < visMinY || fl.minY > visMaxY) return;
+            let col = fl.rgbHex || '#000000';
+            if (isCadDark) {
+              if (isNearWhite(col)) col = '#161b22';
+              else if (isNearBlack(col)) col = '#e2e8f0';
+            }
+            const bk = `${col}|${fl.rule}|${fl.seam ? 1 : 0}`;
+            let b = fillBatches.get(bk);
+            if (!b) { b = { col, rule: fl.rule, seam: fl.seam, list: [] }; fillBatches.set(bk, b); }
+            b.list.push(fl.polys);
+          };
+          const bigF = vp.fillGrid.get('__BIG__');
+          if (bigF) for (let i = 0; i < bigF.length; i++) addFillIdx(bigF[i]);
+          if (cellSpan > 4500) {
+            for (let i = 0; i < vp.fills.length; i++) addFillIdx(i);
+          } else {
+            for (let gx = gx0; gx <= gx1; gx++) {
+              for (let gy = gy0; gy <= gy1; gy++) {
+                const fb = vp.fillGrid.get(`${gx},${gy}`);
+                if (!fb) continue;
+                for (let i = 0; i < fb.length; i++) addFillIdx(fb[i]);
+              }
+            }
+          }
+        }
+
+        const seenLine = new Uint8Array(vp.lines.length);
+        const batches = new Map();
+        const addIdx = (idx) => {
+          if (seenLine[idx]) return;
+          seenLine[idx] = 1;
+          const ln = vp.lines[idx];
+          if (!ln || hidden.has(ln.layer)) return;
+          if (ln.maxX < visMinX || ln.minX > visMaxX || ln.maxY < visMinY || ln.minY > visMaxY) return;
+          let col = ln.rgbHex || '#000000';
+          if (isCadDark && isNearBlack(col)) col = '#e2e8f0';
+          else if (!isCadDark && isNearWhite(col)) col = '#334155';
+          const lwPx = ln.lw === 0 ? 0.95 : Math.max(0.75, Math.min(60, ln.lw * v.zoom));
+          const bk = `${col}|${lwPx.toFixed(1)}`;
+          let b = batches.get(bk);
+          if (!b) { b = { col, lw: lwPx / v.zoom, list: [] }; batches.set(bk, b); }
+          b.list.push(ln.pts);
+        };
+
+        const bigB = vp.lineGrid.get('__BIG__');
+        if (bigB) for (let i = 0; i < bigB.length; i++) addIdx(bigB[i]);
+        if (cellSpan > 4500) {
+          for (let i = 0; i < vp.lines.length; i++) addIdx(i);
+        } else {
+          for (let gx = gx0; gx <= gx1; gx++) {
+            for (let gy = gy0; gy <= gy1; gy++) {
+              const b = vp.lineGrid.get(`${gx},${gy}`);
+              if (!b) continue;
+              for (let i = 0; i < b.length; i++) addIdx(b[i]);
+            }
+          }
+        }
+
+        ctx.save();
+        ctx.translate(v.x, v.y);
+        applyRotCanvas(ctx, tab, v.zoom);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        // Pass 1: Solid filled polygons (exact per-op PDF winding rule + hairline seam-seal on AutoCAD b-triangles)
+        fillBatches.forEach((b) => {
+          ctx.fillStyle = b.col;
+          if (b.seam) {
+            ctx.strokeStyle = b.col;
+            ctx.lineWidth = 0.6 / v.zoom;
+          }
+          for (let i = 0; i < b.list.length; i++) {
+            const polys = b.list[i];
+            ctx.beginPath();
+            for (let p = 0; p < polys.length; p++) {
+              const pts = polys[p];
+              ctx.moveTo(pts[0].x, pts[0].y);
+              for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+              ctx.closePath();
+            }
+            ctx.fill(b.rule);
+            if (b.seam) ctx.stroke();
+          }
+        });
+
+        // Pass 2: Crisp CAD strokes
+        batches.forEach((b) => {
+          ctx.strokeStyle = b.col;
+          ctx.lineWidth = b.lw;
+          ctx.beginPath();
+          for (let i = 0; i < b.list.length; i++) {
+            const pts = b.list[i];
+            ctx.moveTo(pts[0].x, pts[0].y);
+            for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+          }
+          ctx.stroke();
+        });
+
+        // Pass 3: Exact-size crisp texts (Skia-safe scale-normalized rendering)
+        if (vp.texts.length) {
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'alphabetic';
+          let drawnTxt = 0;
+          const maxTxt = 4000;
+          const drawT = (tx) => {
+            if (drawnTxt >= maxTxt || !tx || tx.hidden || hidden.has(tx.layer)) return;
+            if (tx.x < visMinX - 80 || tx.x > visMaxX + 80 || tx.y < visMinY - 80 || tx.y > visMaxY + 80) return;
+            if (tx.fontSize * v.zoom < 3.6) return;
+            let col = tx.rgbHex || '#000000';
+            if (isCadDark && isNearBlack(col)) col = '#f1f5f9';
+            else if (!isCadDark && isNearWhite(col)) col = '#1e293b';
+            drawVectorText(ctx, tx, col);
+            drawnTxt++;
+          };
+          if (cellSpan > 4500) {
+            for (let i = 0; i < vp.texts.length && drawnTxt < maxTxt; i++) drawT(vp.texts[i]);
+          } else {
+            for (let gx = gx0 - 1; gx <= gx1 + 1 && drawnTxt < maxTxt; gx++) {
+              for (let gy = gy0 - 1; gy <= gy1 + 1 && drawnTxt < maxTxt; gy++) {
+                const tb = vp.textGrid.get(`${gx},${gy}`);
+                if (!tb) continue;
+                for (let i = 0; i < tb.length && drawnTxt < maxTxt; i++) drawT(vp.texts[tb[i]]);
+              }
+            }
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // --- Search Pinpoint Animated Highlight ---
+    if (tab.searchMatches && tab.searchMatches.length) {
+      const pulse = (Date.now() % 1100) / 1100;
+      ctx.save();
+      for (let i = 0; i < tab.searchMatches.length; i++) {
+        const m = tab.searchMatches[i];
+        const pt = rawToRot(m.x, m.y, tab);
+        const sp = worldToScreen(pt.x, pt.y, tab);
+        if (sp.x < -80 || sp.x > viewW + 80 || sp.y < -80 || sp.y > viewH + 80) continue;
+        const isCur = i === tab.searchIdx;
+        const bw = Math.max(26, (m.text.length * (m.fontSize || 8) * 0.62) * v.zoom + 10);
+        const bh = Math.max(16, (m.fontSize || 8) * v.zoom + 8);
+        ctx.fillStyle = isCur ? 'rgba(250, 204, 21, 0.36)' : 'rgba(59, 130, 246, 0.22)';
+        ctx.strokeStyle = isCur ? '#f59e0b' : '#3b82f6';
+        ctx.lineWidth = isCur ? 2.4 : 1.3;
+        ctx.fillRect(sp.x - 4, sp.y - bh + 4, bw, bh);
+        ctx.strokeRect(sp.x - 4, sp.y - bh + 4, bw, bh);
+        if (isCur) {
+          const cx = sp.x + bw * 0.45, cy = sp.y - bh * 0.45;
+          ctx.beginPath(); ctx.arc(cx, cy, 14 + pulse * 30, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(245, 158, 11, ${(1 - pulse) * 0.9})`;
+          ctx.lineWidth = 2.6; ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // --- 2-Point Distance Measure ---
+    if (state.measureActive && tab.measurePts && tab.measurePts.length) {
+      const pA = worldToScreen(tab.measurePts[0].x, tab.measurePts[0].y, tab);
+      const pB = tab.measurePts.length >= 2
+        ? worldToScreen(tab.measurePts[1].x, tab.measurePts[1].y, tab)
+        : (mouseWorld ? worldToScreen(mouseWorld.x, mouseWorld.y, tab) : null);
+      ctx.save();
+      ctx.fillStyle = '#3b82f6'; ctx.beginPath(); ctx.arc(pA.x, pA.y, 5, 0, Math.PI * 2); ctx.fill();
+      if (pB) {
+        ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2.4; ctx.setLineDash([7, 4]);
+        ctx.beginPath(); ctx.moveTo(pA.x, pA.y); ctx.lineTo(pB.x, pB.y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#ef4444'; ctx.beginPath(); ctx.arc(pB.x, pB.y, 5, 0, Math.PI * 2); ctx.fill();
+        const wB = tab.measurePts.length >= 2 ? tab.measurePts[1] : mouseWorld;
+        const distPt = Math.hypot(wB.x - tab.measurePts[0].x, wB.y - tab.measurePts[0].y);
+        const lbl = formatDistance(distPt, tab);
+        $('measureVal').textContent = lbl;
+        const mx = (pA.x + pB.x) * 0.5, my = (pA.y + pB.y) * 0.5 - 14;
+        ctx.font = 'bold 12px Consolas, monospace';
+        const tw = ctx.measureText(lbl).width + 14;
+        ctx.fillStyle = 'rgba(17, 24, 39, 0.92)'; ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 1.5;
+        ctx.fillRect(mx - tw * 0.5, my - 11, tw, 22); ctx.strokeRect(mx - tw * 0.5, my - 11, tw, 22);
+        ctx.fillStyle = '#fef08a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, mx, my);
+      }
+      ctx.restore();
+    }
+
+    renderMinimap(tab);
+  }
+
+  function formatDistance(distPt, tab) {
+    const mPerPt = tab.customMetersPerPt || (tab.vecPage && tab.vecPage.metersPerPt) || null;
+    if (mPerPt) {
+      const m = distPt * mPerPt;
+      return m >= 1000 ? `${(m / 1000).toFixed(3)} km (${m.toFixed(1)} m)` : `${m.toFixed(2)} m`;
+    }
+    return `${(distPt * 0.352778).toFixed(1)} mm (sheet)`;
+  }
+
+  function renderMinimap(tab) {
+    const box = $('minimapBox');
+    if (!tab || !state.showMinimap) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    if (!tab._mmCache || tab._mmTheme !== state.paperTheme || tab._mmMode !== tab.mode || tab._mmRot !== (tab.userRot || 0)) {
+      rebuildMinimapCache(tab);
+    }
+    mmCtx.drawImage(tab._mmCache, 0, 0);
+    const mt = tab._mmTransform;
+    if (!mt) return;
+    const tl = screenToWorld(0, 0, tab);
+    const br = screenToWorld(viewW, viewH, tab);
+    const x0 = mt.ox + Math.max(0, tl.x) * mt.sc;
+    const y0 = mt.oy + Math.max(0, tl.y) * mt.sc;
+    const x1 = mt.ox + Math.min(mt.w, br.x) * mt.sc;
+    const y1 = mt.oy + Math.min(mt.h, br.y) * mt.sc;
+    mmCtx.fillStyle = 'rgba(59, 130, 246, 0.22)';
+    mmCtx.strokeStyle = '#ef4444';
+    mmCtx.lineWidth = 2;
+    mmCtx.fillRect(x0, y0, Math.max(6, x1 - x0), Math.max(6, y1 - y0));
+    mmCtx.strokeRect(x0, y0, Math.max(6, x1 - x0), Math.max(6, y1 - y0));
+  }
+
+  function scheduleRender() {
+    if (state.rafId) return;
+    state.rafId = requestAnimationFrame(() => { state.rafId = 0; renderNow(); });
+  }
+
+  function ensurePulseLoop() {
+    const tab = activeTab();
+    if (!tab || !tab.searchMatches || !tab.searchMatches.length) {
+      if (state.animId) { cancelAnimationFrame(state.animId); state.animId = 0; }
+      return;
+    }
+    if (state.animId) return;
+    let last = 0;
+    const tick = (ts) => {
+      const t = activeTab();
+      if (!t || !t.searchMatches || !t.searchMatches.length) { state.animId = 0; return; }
+      if (ts - last >= 45) { last = ts; renderNow(); }
+      state.animId = requestAnimationFrame(tick);
+    };
+    state.animId = requestAnimationFrame(tick);
+  }
+
+  function scheduleHdPatch() {
+    clearTimeout(state.hdTimer);
+    const tab = activeTab();
+    if (!tab || tab.mode !== 'raster' || !tab.rasPage || !RasterEngine) return;
+    state.hdTimer = setTimeout(async () => {
+      const t = activeTab();
+      if (!t || t.id !== tab.id || t.mode !== 'raster' || !t.rasPage) return;
+      const c0 = screenToWorld(0, 0, t), c1 = screenToWorld(viewW, viewH, t);
+      const rawCs = [rotToRaw(c0.x, c0.y, t), rotToRaw(c1.x, c0.y, t), rotToRaw(c1.x, c1.y, t), rotToRaw(c0.x, c1.y, t)];
+      const rect = {
+        minX: Math.min(rawCs[0].x, rawCs[1].x, rawCs[2].x, rawCs[3].x),
+        maxX: Math.max(rawCs[0].x, rawCs[1].x, rawCs[2].x, rawCs[3].x),
+        minY: Math.min(rawCs[0].y, rawCs[1].y, rawCs[2].y, rawCs[3].y),
+        maxY: Math.max(rawCs[0].y, rawCs[1].y, rawCs[2].y, rawCs[3].y)
+      };
+      const patch = await RasterEngine.renderHdViewportPatch(t.rasPage, rect, viewW, viewH, t.view.zoom, dpr);
+      if (patch && activeTab() && activeTab().id === t.id) {
+        t.rasPage.hdPatch = patch;
+        scheduleRender();
+      }
+    }, 150);
+  }
+
+  // --- PDF Open & Page Loading ---
+  async function openPdfBytes(name, uint8Bytes) {
+    setBusy(true, state.lang === 'hi' ? `"${name}" लोड हो रही है…` : `Loading "${name}"…`);
+    try {
+      const tab = {
+        id: `T_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+        name,
+        bytes: uint8Bytes,
+        pageIndex: 0,
+        pageCount: 1,
+        userRot: 0,
+        mode: 'vector',
+        vecDoc: null,
+        vecPage: null,
+        rasDoc: null,
+        rasPage: null,
+        hiddenLayers: new Set(),
+        view: { x: 0, y: 0, zoom: 1.0 },
+        searchQuery: '',
+        searchMatches: [],
+        searchIdx: 0,
+        measurePts: [],
+        customMetersPerPt: null
+      };
+
+      const vInfo = VectorEngine ? await VectorEngine.inspectPdfBytes(uint8Bytes) : { ok: false };
+      if (vInfo.ok) { tab.vecDoc = vInfo.doc; tab.pageCount = vInfo.pageCount; }
+      else if (RasterEngine) {
+        // Fallback immediately to pdf.js only if vector parser could not open the PDF
+        try {
+          tab.rasDoc = await RasterEngine.openDocument(uint8Bytes);
+          if (tab.rasDoc && tab.rasDoc.numPages) tab.pageCount = Math.max(tab.pageCount, tab.rasDoc.numPages);
+        } catch (_) {}
+      }
+      if (!tab.vecDoc && !tab.rasDoc) {
+        setBusy(false);
+        showToast('यह PDF एन्क्रिप्टेड या अमान्य है।');
+        return;
+      }
+
+      state.tabs.push(tab);
+      state.activeTabId = tab.id;
+      await loadTabPage(tab, 0, true);
+      renderTabs();
+      updateToolbarState();
+      $('emptyDrop').classList.add('hidden');
+      setBusy(false);
+    } catch (err) {
+      setBusy(false);
+      showToast(`Error: ${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async function loadTabPage(tab, pageIdx, autoPickMode) {
+    if (!tab) return;
+    const pIdx = Math.max(0, Math.min((tab.pageCount || 1) - 1, pageIdx));
+    tab.pageIndex = pIdx;
+    tab.searchMatches = [];
+    tab.searchIdx = 0;
+    tab.measurePts = [];
+    tab._vecCache = null;
+    tab._mmCache = null;
+
+    setBusy(true, `पेज ${pIdx + 1}/${tab.pageCount} तैयार हो रहा है…`);
+    let vecOk = false;
+    if (tab.vecDoc && VectorEngine) {
+      const vp = await VectorEngine.buildVectorPage(tab.vecDoc, pIdx);
+      if (vp && vp.ok) {
+        tab.vecPage = vp;
+        tab.hiddenLayers = new Set();
+        vp.layers.forEach((ly) => { if (!ly.visible) tab.hiddenLayers.add(ly.name); });
+        vecOk = true;
+      }
+    }
+
+    if (autoPickMode) {
+      const vp = tab.vecPage;
+      const preferVector = Boolean(vecOk && vp && vp.isRichVector && vp.imageCount === 0);
+      tab.mode = preferVector ? 'vector' : 'raster';
+    }
+
+    if (tab.mode === 'raster' && RasterEngine) {
+      if (!tab.rasDoc) {
+        try { tab.rasDoc = await RasterEngine.openDocument(tab.bytes); } catch (_) {}
+      }
+      if (tab.rasDoc) {
+        if (tab.rasDoc.numPages) tab.pageCount = Math.max(tab.pageCount, tab.rasDoc.numPages);
+        tab.rasPage = await RasterEngine.renderBasePage(tab.rasDoc, pIdx);
+      } else if (tab.vecPage) {
+        tab.mode = 'vector';
+        rebuildVectorSheetCache(tab);
+      }
+    } else if (tab.mode === 'vector' && tab.vecPage) {
+      rebuildVectorSheetCache(tab);
+    }
+
+    resizeCanvas(false);
+    fitPage(tab);
+    renderSidebar();
+    updateToolbarState();
+    setBusy(false);
+    const vp = tab.vecPage;
+    if (tab.mode === 'vector' && vp) {
+      showToast(`⚡ Vector CAD (60 FPS): ${vp.lines.length.toLocaleString()} लाइनें, ${vp.texts.length.toLocaleString()} टेक्स्ट (${vp.parseMs} ms)`);
+    } else {
+      showToast(`🖼️ HD Raster मोड (पेज ${pIdx + 1}/${tab.pageCount})`);
+    }
+  }
+
+  async function switchMode(newMode) {
+    const tab = activeTab();
+    if (!tab || tab.mode === newMode) return;
+    if (newMode === 'vector' && !tab.vecPage && tab.vecDoc) {
+      setBusy(true, 'Vector CAD लोड हो रहा है…');
+      tab.vecPage = await VectorEngine.buildVectorPage(tab.vecDoc, tab.pageIndex);
+      setBusy(false);
+    }
+    if (newMode === 'raster' && !tab.rasPage && RasterEngine) {
+      setBusy(true, 'HD Raster रेंडर हो रहा है…');
+      if (!tab.rasDoc) {
+        try { tab.rasDoc = await RasterEngine.openDocument(tab.bytes); } catch (_) {}
+      }
+      if (tab.rasDoc) tab.rasPage = await RasterEngine.renderBasePage(tab.rasDoc, tab.pageIndex);
+      setBusy(false);
+    }
+    if (newMode === 'vector' && (!tab.vecPage || !tab.vecPage.ok)) { showToast('इस पेज में वेक्टर डेटा उपलब्ध नहीं है'); return; }
+    if (newMode === 'raster' && !tab.rasPage) { showToast('HD Raster इंजन उपलब्ध नहीं है'); return; }
+    tab.mode = newMode;
+    tab._mmCache = null;
+    updateToolbarState();
+    renderTabs();
+    renderSidebar();
+    scheduleRender();
+    scheduleHdPatch();
+  }
+
+  // --- Left Sidebar (PDF24 Style: Thumbnails / Layers / Info / Settings + Placeholders) ---
+  function renderSidebar() {
+    const sb = $('leftSidebar');
+    sb.classList.toggle('hidden', !state.sidebarOpen);
+    document.querySelectorAll('.rail-btn').forEach((b) => b.classList.toggle('active', state.sidebarOpen && b.dataset.panel === state.activePanel));
+    $('btnToggleSidebar').classList.toggle('active', state.sidebarOpen);
+    if (!state.sidebarOpen) return;
+
+    const titleEl = $('sbTitle'), toolsEl = $('sbTools'), bodyEl = $('sbBody');
+    toolsEl.innerHTML = '';
+    bodyEl.innerHTML = '';
+    const tab = activeTab();
+
+    if (state.activePanel === 'thumbs') {
+      titleEl.textContent = state.lang === 'hi' ? 'पेज थंबनेल (Pages)' : 'Page Thumbnails';
+      toolsEl.innerHTML = `<button class="sb-mini-btn" data-ph="Add Page" title="Add Page (Placeholder)">＋</button><button class="sb-mini-btn" data-ph="Delete Page" title="Delete Page (Placeholder)">🗑</button>`;
+      if (!tab) { bodyEl.innerHTML = `<div class="sb-placeholder">कोई PDF खुली नहीं है</div>`; return; }
+      const showN = Math.min(tab.pageCount, 40);
+      for (let i = 0; i < showN; i++) {
+        const card = document.createElement('div');
+        card.className = `thumb-card${i === tab.pageIndex ? ' active' : ''}`;
+        const cv = document.createElement('canvas');
+        cv.width = 136; cv.height = 160;
+        const c = cv.getContext('2d');
+        c.fillStyle = '#ffffff'; c.fillRect(0, 0, cv.width, cv.height);
+        if (i === tab.pageIndex) {
+          const src = (tab.mode === 'raster' && tab.rasPage && tab.rasPage.canvas) ? tab.rasPage.canvas : tab._vecCache;
+          if (src) {
+            const sc = Math.min(132 / src.width, 156 / src.height);
+            const dw = src.width * sc, dh = src.height * sc;
+            cv.width = Math.max(60, Math.round(dw + 4));
+            cv.height = Math.max(60, Math.round(dh + 4));
+            c.fillStyle = state.paperTheme === 'cad-dark' ? '#161b22' : '#ffffff';
+            c.fillRect(0, 0, cv.width, cv.height);
+            c.save();
+            if (tab.mode === 'raster' && state.paperTheme === 'cad-dark') c.filter = RASTER_DARK_FILTER;
+            c.drawImage(src, 2, 2, dw, dh);
+            c.restore();
+          }
+        } else {
+          c.fillStyle = '#e5e7eb'; c.fillRect(0, 0, cv.width, cv.height);
+          c.fillStyle = '#64748b'; c.font = 'bold 14px Segoe UI'; c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.fillText(`Page ${i + 1}`, cv.width / 2, cv.height / 2);
+        }
+        const lbl = document.createElement('div');
+        lbl.className = 'thumb-lbl';
+        lbl.textContent = `[${i + 1}] ${tab.pageCount === 1 ? 'Model' : `Page ${i + 1}`}`;
+        card.appendChild(cv);
+        card.appendChild(lbl);
+        card.addEventListener('click', () => { if (i !== tab.pageIndex) loadTabPage(tab, i, false); });
+        bodyEl.appendChild(card);
+      }
+      if (tab.pageCount > showN) {
+        const more = document.createElement('div');
+        more.className = 'sb-placeholder';
+        more.textContent = `+ ${tab.pageCount - showN} और पेज (ऊपर पेज नंबर लिखकर जाएँ)`;
+        bodyEl.appendChild(more);
+      }
+    } else if (state.activePanel === 'layers') {
+      titleEl.textContent = state.lang === 'hi' ? 'लेयर्स (OCG / Color)' : 'Layers (OCG / Color)';
+      toolsEl.innerHTML = `<button id="sbLayAll" class="sb-mini-btn">सब ON</button><button id="sbLayNone" class="sb-mini-btn">OFF</button>`;
+      if (!tab || !tab.vecPage || !tab.vecPage.layers.length) {
+        bodyEl.innerHTML = `<div class="sb-placeholder">वेक्टर लेयर डेटा इस पेज में उपलब्ध नहीं है।</div>`;
+        return;
+      }
+      const inp = document.createElement('input');
+      inp.className = 'lp-search';
+      inp.placeholder = 'लेयर खोजें...';
+      bodyEl.appendChild(inp);
+      const listWrap = document.createElement('div');
+      bodyEl.appendChild(listWrap);
+      const drawList = () => {
+        const q = inp.value.trim().toLowerCase();
+        listWrap.innerHTML = '';
+        tab.vecPage.layers.forEach((ly) => {
+          if (q && !ly.name.toLowerCase().includes(q)) return;
+          const on = !tab.hiddenLayers.has(ly.name);
+          const row = document.createElement('label');
+          row.className = 'lp-row';
+          row.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''} /><span class="lp-swatch" style="background:${ly.color}"></span><span class="lp-name" title="${ly.name}">${ly.name}</span><span class="lp-cnt">${ly.lineCount + (ly.fillCount || 0) + ly.textCount}</span>`;
+          row.querySelector('input').addEventListener('change', (e) => {
+            if (e.target.checked) tab.hiddenLayers.delete(ly.name); else tab.hiddenLayers.add(ly.name);
+            tab._vecCache = null; tab._mmCache = null;
+            scheduleRender();
+          });
+          listWrap.appendChild(row);
+        });
+      };
+      inp.addEventListener('input', drawList);
+      drawList();
+      $('sbLayAll').addEventListener('click', () => { tab.hiddenLayers.clear(); tab._vecCache = null; tab._mmCache = null; drawList(); scheduleRender(); });
+      $('sbLayNone').addEventListener('click', () => { tab.vecPage.layers.forEach((ly) => tab.hiddenLayers.add(ly.name)); tab._vecCache = null; tab._mmCache = null; drawList(); scheduleRender(); });
+    } else if (state.activePanel === 'info') {
+      titleEl.textContent = 'Document Properties';
+      if (!tab) { bodyEl.innerHTML = `<div class="sb-placeholder">कोई PDF खुली नहीं है</div>`; return; }
+      const d = pageDims(tab), vp = tab.vecPage;
+      const rows = [
+        ['File', tab.name],
+        ['Size', `${(tab.bytes.length / 1048576).toFixed(2)} MB`],
+        ['Pages', `${tab.pageCount}`],
+        ['Sheet Size', `${Math.round(d.rawW * 0.352778)} × ${Math.round(d.rawH * 0.352778)} mm`],
+        ['PDF Rotate', `${vp ? vp.pageRotate : 0}°`],
+        ['Mode', tab.mode === 'vector' ? '⚡ Vector CAD' : '🖼️ HD Raster'],
+        ['Vector Lines', vp ? vp.lines.length.toLocaleString() : '—'],
+        ['Vector Fills', vp && vp.fills ? vp.fills.length.toLocaleString() : '—'],
+        ['Vector Texts', vp ? vp.texts.length.toLocaleString() : '—'],
+        ['Layers', vp ? `${vp.layers.length}` : '—'],
+        ['Parse Time', vp ? `${vp.parseMs} ms` : '—']
+      ];
+      bodyEl.innerHTML = rows.map(([k, v]) => `<div class="info-kv"><span>${k}</span><b>${v}</b></div>`).join('');
+    } else if (state.activePanel === 'settings') {
+      titleEl.textContent = 'Settings (सेटिंग्स)';
+      bodyEl.innerHTML = `
+        <div class="set-row"><span>पेपर थीम</span><button id="setPaperBtn" class="tb-btn" style="border-color:#454852">${state.paperTheme === 'white' ? '📄 सफ़ेद पेपर' : '🌙 Dark CAD'}</button></div>
+        <div class="set-row"><span>कॉर्नर मिनिमैप</span><input id="setMmChk" type="checkbox" ${state.showMinimap ? 'checked' : ''} /></div>
+        <div class="set-row"><span>भाषा (Language)</span><button id="setLangBtn" class="tb-btn" style="border-color:#454852">${state.lang === 'hi' ? 'हिन्दी' : 'English'}</button></div>
+      `;
+      $('setPaperBtn').addEventListener('click', () => { togglePaperTheme(); renderSidebar(); });
+      $('setMmChk').addEventListener('change', (e) => { state.showMinimap = e.target.checked; updateToolbarState(); scheduleRender(); });
+      $('setLangBtn').addEventListener('click', () => { state.lang = state.lang === 'hi' ? 'en' : 'hi'; renderSidebar(); updateToolbarState(); });
+    } else {
+      const names = { bookmarks: 'Bookmarks / Outline', attach: 'Attachments', annotate: 'Annotate & Markup', sign: 'Sign & Stamp' };
+      titleEl.textContent = names[state.activePanel] || 'Tool';
+      bodyEl.innerHTML = `<div class="sb-placeholder">🔧 <b>${titleEl.textContent}</b><br/><br/>यह टूल अभी प्लेसहोल्डर के रूप में जुड़ा है—अगले चरण में सक्रिय किया जाएगा।</div>`;
+    }
+  }
+
+  function renderTabs() {
+    const wrap = $('tabsList');
+    wrap.innerHTML = '';
+    state.tabs.forEach((t) => {
+      const div = document.createElement('div');
+      div.className = `pdf-tab${t.id === state.activeTabId ? ' active' : ''}`;
+      div.innerHTML = `<span>${t.mode === 'vector' ? '⚡' : '🖼️'}</span><span class="tab-title" title="${t.name}">${t.name}</span><button class="tab-x" title="Close">✕</button>`;
+      div.addEventListener('click', (e) => {
+        if (e.target.classList.contains('tab-x')) { closeTab(t.id); return; }
+        state.activeTabId = t.id;
+        renderTabs(); renderSidebar(); updateToolbarState(); scheduleRender(); scheduleHdPatch(); ensurePulseLoop();
+      });
+      wrap.appendChild(div);
+    });
+  }
+
+  function closeTab(id) {
+    const idx = state.tabs.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    state.tabs.splice(idx, 1);
+    if (state.activeTabId === id) state.activeTabId = state.tabs.length ? state.tabs[Math.max(0, idx - 1)].id : null;
+    if (!state.activeTabId) { $('emptyDrop').classList.remove('hidden'); $('minimapBox').classList.add('hidden'); }
+    renderTabs(); renderSidebar(); updateToolbarState(); scheduleRender(); ensurePulseLoop();
+  }
+
+  function updateZoomReadout() {
+    const tab = activeTab();
+    const zVal = tab ? (tab.view.zoom || 1) : 1;
+    const pct = `${Math.round(zVal * 100)}%`;
+    const lbl = $('zoomBtnText');
+    if (lbl) lbl.textContent = pct;
+    const menu = $('zoomMenu');
+    if (menu) {
+      menu.querySelectorAll('.zoom-opt').forEach((btn) => {
+        const dz = parseFloat(btn.dataset.zoom);
+        btn.classList.toggle('active', Number.isFinite(dz) && Math.abs(dz - zVal) < 0.006);
+      });
+    }
+  }
+
+  function closeZoomMenu() {
+    const menu = $('zoomMenu');
+    const btn = $('zoomBtn');
+    if (menu) menu.classList.add('hidden');
+    if (btn) { btn.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+  }
+
+  function toggleZoomMenu() {
+    const menu = $('zoomMenu');
+    const btn = $('zoomBtn');
+    if (!menu || !btn) return;
+    const willOpen = menu.classList.contains('hidden');
+    if (!willOpen) { closeZoomMenu(); return; }
+    const rect = btn.getBoundingClientRect();
+    menu.style.left = `${Math.max(4, Math.round(rect.left))}px`;
+    menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+    menu.classList.remove('hidden');
+    btn.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+  }
+
+  function updateToolbarState() {
+    const tab = activeTab();
+    $('pageInput').value = tab ? (tab.pageIndex + 1) : 1;
+    $('pageTotal').textContent = `/ ${tab ? tab.pageCount : 0}`;
+    $('btnPrevPage').disabled = !tab || tab.pageIndex <= 0;
+    $('btnNextPage').disabled = !tab || tab.pageIndex >= tab.pageCount - 1;
+    $('btnModeVector').classList.toggle('active', Boolean(tab && tab.mode === 'vector'));
+    $('btnModeRaster').classList.toggle('active', Boolean(tab && tab.mode === 'raster'));
+    $('btnMinimap').classList.toggle('active', state.showMinimap);
+    $('btnMeasure').classList.toggle('active', state.measureActive);
+    $('btnPanTool').classList.toggle('active', !state.measureActive);
+    $('btnPaperTheme').classList.toggle('active', state.paperTheme === 'cad-dark');
+    $('measureBar').classList.toggle('hidden', !state.measureActive);
+    updateZoomReadout();
+
+    if (!tab) {
+      $('statusLeft').textContent = 'तैयार — कोई भी बड़ी AutoCAD या स्कैन PDF खोलें (Ctrl+O)';
+      $('statusMode').textContent = '—';
+      $('statusMetrics').textContent = '';
+      return;
+    }
+    const d = pageDims(tab), vp = tab.vecPage;
+    $('statusLeft').innerHTML = `<b>${tab.name}</b> &nbsp;•&nbsp; Page ${tab.pageIndex + 1}/${tab.pageCount} &nbsp;•&nbsp; ${Math.round(d.rawW * 0.352778)} × ${Math.round(d.rawH * 0.352778)} mm`;
+    $('statusMode').textContent = tab.mode === 'vector' ? '⚡ Vector CAD (60 FPS)' : '🖼️ HD Raster';
+    $('statusMetrics').textContent = (tab.mode === 'vector' && vp)
+      ? `${vp.lines.length.toLocaleString()} lines • ${(vp.fills ? vp.fills.length : 0).toLocaleString()} fills • ${vp.texts.length.toLocaleString()} texts • ${vp.layers.length} layers`
+      : (tab.rasPage ? `${tab.rasPage.texts.length.toLocaleString()} searchable texts` : '');
+  }
+
+  function togglePaperTheme() {
+    state.paperTheme = state.paperTheme === 'white' ? 'cad-dark' : 'white';
+    document.body.setAttribute('data-paper', state.paperTheme);
+    const t = activeTab();
+    if (t) { t._vecCache = null; t._mmCache = null; }
+    updateToolbarState();
+    renderSidebar();
+    scheduleRender();
+  }
+
+  // --- Inline Search ---
+  function runSearch(q) {
+    const tab = activeTab();
+    const pop = $('searchPop');
+    pop.innerHTML = '';
+    if (!tab || !q.trim()) {
+      if (tab) { tab.searchMatches = []; tab.searchIdx = 0; }
+      $('searchCount').textContent = '';
+      pop.classList.add('hidden');
+      scheduleRender(); ensurePulseLoop();
+      return;
+    }
+    const pool = (tab.mode === 'vector' && tab.vecPage && tab.vecPage.texts.length)
+      ? tab.vecPage.texts
+      : ((tab.rasPage && tab.rasPage.texts) || (tab.vecPage && tab.vecPage.texts) || []);
+    tab.searchMatches = VectorEngine.searchTexts(pool, q, 120);
+    tab.searchIdx = 0;
+    $('searchCount').textContent = tab.searchMatches.length ? `1/${tab.searchMatches.length}` : '0/0';
+    if (!tab.searchMatches.length) { pop.classList.add('hidden'); scheduleRender(); ensurePulseLoop(); return; }
+
+    tab.searchMatches.slice(0, 35).forEach((m, idx) => {
+      const row = document.createElement('div');
+      row.className = `sr-item${idx === 0 ? ' active' : ''}`;
+      row.innerHTML = `<span class="sr-txt">${m.text}</span><span class="sr-meta">${m.layer || ''}</span>`;
+      row.addEventListener('click', () => jumpToMatch(idx));
+      pop.appendChild(row);
+    });
+    pop.classList.remove('hidden');
+    jumpToMatch(0);
+  }
+
+  function jumpToMatch(idx) {
+    const tab = activeTab();
+    if (!tab || !tab.searchMatches.length) return;
+    const n = tab.searchMatches.length;
+    tab.searchIdx = ((idx % n) + n) % n;
+    $('searchCount').textContent = `${tab.searchIdx + 1}/${n}`;
+    $('searchPop').querySelectorAll('.sr-item').forEach((r, i) => r.classList.toggle('active', i === tab.searchIdx));
+    const m = tab.searchMatches[tab.searchIdx];
+    zoomToRawPoint(m.x, m.y, m.fontSize, tab);
+    ensurePulseLoop();
+  }
+
+  function resizeCanvas(doRender = true) {
+    dpr = Math.min(2, root.devicePixelRatio || 1);
+    const rect = stageWrap.getBoundingClientRect();
+    const nw = Math.max(100, Math.round(rect.width || stageWrap.clientWidth || 900));
+    const nh = Math.max(100, Math.round(rect.height || stageWrap.clientHeight || 600));
+    if (nw !== viewW || nh !== viewH || canvas.width !== Math.round(nw * dpr)) {
+      viewW = nw; viewH = nh;
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+      canvas.style.width = viewW + 'px';
+      canvas.style.height = viewH + 'px';
+    }
+    if (doRender) scheduleRender();
+  }
+
+  function handleFileList(files) {
+    Array.from(files || []).forEach((f) => {
+      if (!f || !/\.pdf$/i.test(f.name)) return;
+      const r = new FileReader();
+      r.onload = () => openPdfBytes(f.name, new Uint8Array(r.result));
+      r.readAsArrayBuffer(f);
+    });
+  }
+
+  function wireEvents() {
+    root.addEventListener('resize', () => resizeCanvas(true));
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => resizeCanvas(true)).observe(stageWrap);
+    }
+
+    const triggerOpen = () => $('fileInput').click();
+    $('btnOpen').addEventListener('click', triggerOpen);
+    $('btnAddTab').addEventListener('click', triggerOpen);
+    $('btnHeroOpen').addEventListener('click', triggerOpen);
+    $('fileInput').addEventListener('change', (e) => { handleFileList(e.target.files); e.target.value = ''; });
+
+    // Placeholders toast handler
+    document.addEventListener('click', (e) => {
+      const ph = e.target.closest && e.target.closest('[data-ph]');
+      if (ph) showToast(`🔧 ${ph.getAttribute('data-ph')} — प्लेसहोल्डर (अगले वर्ज़न में सक्रिय होगा)`);
+    });
+
+    // Left Rail & Sidebar Toggle
+    $('btnToggleSidebar').addEventListener('click', () => {
+      state.sidebarOpen = !state.sidebarOpen;
+      renderSidebar();
+      setTimeout(() => resizeCanvas(true), 20);
+    });
+    document.querySelectorAll('.rail-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.dataset.panel;
+        if (state.sidebarOpen && state.activePanel === p) {
+          state.sidebarOpen = false;
+        } else {
+          state.activePanel = p;
+          state.sidebarOpen = true;
+        }
+        renderSidebar();
+        setTimeout(() => resizeCanvas(true), 20);
+      });
+    });
+
+    // Drag & Drop PDF
+    stageWrap.addEventListener('dragover', (e) => { e.preventDefault(); $('dragOverlay').classList.remove('hidden'); });
+    stageWrap.addEventListener('dragleave', (e) => { if (e.target === stageWrap) $('dragOverlay').classList.add('hidden'); });
+    stageWrap.addEventListener('drop', (e) => { e.preventDefault(); $('dragOverlay').classList.add('hidden'); handleFileList(e.dataTransfer && e.dataTransfer.files); });
+
+    // Page & Zoom
+    $('btnPrevPage').addEventListener('click', () => { const t = activeTab(); if (t && t.pageIndex > 0) loadTabPage(t, t.pageIndex - 1, false); });
+    $('btnNextPage').addEventListener('click', () => { const t = activeTab(); if (t && t.pageIndex < t.pageCount - 1) loadTabPage(t, t.pageIndex + 1, false); });
+    $('pageInput').addEventListener('change', (e) => { const t = activeTab(); if (t) loadTabPage(t, Math.max(0, (parseInt(e.target.value, 10) || 1) - 1), false); });
+    $('btnZoomIn').addEventListener('click', () => zoomAt(viewW * 0.5, viewH * 0.5, 1.35));
+    $('btnZoomOut').addEventListener('click', () => zoomAt(viewW * 0.5, viewH * 0.5, 1 / 1.35));
+    $('btnFitPage').addEventListener('click', () => fitPage(activeTab()));
+    $('btnFitWidth').addEventListener('click', () => fitWidth(activeTab()));
+    $('zoomBtn').addEventListener('click', (e) => { e.stopPropagation(); toggleZoomMenu(); });
+    $('zoomMenu').addEventListener('click', (e) => {
+      const opt = e.target.closest && e.target.closest('.zoom-opt');
+      if (!opt) return;
+      const val = opt.dataset.zoom;
+      closeZoomMenu();
+      const t = activeTab(); if (!t) return;
+      if (val === 'fit') fitPage(t);
+      else if (val === 'width') fitWidth(t);
+      else {
+        const z = parseFloat(val);
+        if (Number.isFinite(z)) zoomAt(viewW * 0.5, viewH * 0.5, z / (t.view.zoom || 1));
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest || (!e.target.closest('#zoomDd') && !e.target.closest('#zoomMenu'))) closeZoomMenu();
+    });
+    $('btnRotCW').addEventListener('click', () => { const t = activeTab(); if (!t) return; t.userRot = ((t.userRot || 0) + 90) % 360; t._mmCache = null; fitPage(t); });
+    $('btnRotCCW').addEventListener('click', () => { const t = activeTab(); if (!t) return; t.userRot = ((t.userRot || 0) + 270) % 360; t._mmCache = null; fitPage(t); });
+    $('btnPanTool').addEventListener('click', () => { state.measureActive = false; canvas.classList.remove('measuring'); updateToolbarState(); scheduleRender(); });
+    $('btnModeVector').addEventListener('click', () => switchMode('vector'));
+    $('btnModeRaster').addEventListener('click', () => switchMode('raster'));
+    $('btnPaperTheme').addEventListener('click', togglePaperTheme);
+    $('btnMinimap').addEventListener('click', () => { state.showMinimap = !state.showMinimap; updateToolbarState(); scheduleRender(); });
+    $('btnHideMinimap').addEventListener('click', () => { state.showMinimap = false; updateToolbarState(); scheduleRender(); });
+
+    // Inline Search
+    $('searchInput').addEventListener('input', (e) => runSearch(e.target.value));
+    $('searchInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); const t = activeTab(); if (t) jumpToMatch(t.searchIdx + (e.shiftKey ? -1 : 1)); }
+      else if (e.key === 'Escape') { $('searchInput').value = ''; runSearch(''); $('searchInput').blur(); }
+    });
+    $('btnSearchNext').addEventListener('click', () => { const t = activeTab(); if (t) jumpToMatch(t.searchIdx + 1); });
+    $('btnSearchPrev').addEventListener('click', () => { const t = activeTab(); if (t) jumpToMatch(t.searchIdx - 1); });
+    $('btnSearchClear').addEventListener('click', () => { $('searchInput').value = ''; runSearch(''); });
+
+    // Measure
+    $('btnMeasure').addEventListener('click', () => {
+      state.measureActive = !state.measureActive;
+      const t = activeTab(); if (t) t.measurePts = [];
+      canvas.classList.toggle('measuring', state.measureActive);
+      $('measureVal').textContent = '';
+      $('measureHint').textContent = '📏 बिंदु #1 पर क्लिक करें';
+      updateToolbarState(); scheduleRender();
+    });
+    $('btnMeasureClear').addEventListener('click', () => {
+      state.measureActive = false; canvas.classList.remove('measuring');
+      const t = activeTab(); if (t) t.measurePts = [];
+      updateToolbarState(); scheduleRender();
+    });
+    $('btnCalibrate').addEventListener('click', () => {
+      const t = activeTab();
+      if (!t || !t.measurePts || t.measurePts.length < 2) { showToast('पहले 2 बिंदुओं को नापें, फिर वास्तविक दूरी (m) डालें'); return; }
+      const dPt = Math.hypot(t.measurePts[1].x - t.measurePts[0].x, t.measurePts[1].y - t.measurePts[0].y);
+      if (dPt < 0.5) return;
+      const m = parseFloat(prompt('इन दोनों बिंदुओं की वास्तविक दूरी (मीटर में) लिखें:', '100'));
+      if (Number.isFinite(m) && m > 0) { t.customMetersPerPt = m / dPt; $('measureVal').textContent = formatDistance(dPt, t); scheduleRender(); showToast(`✅ स्केल सेट (${m} m)`); }
+    });
+
+    // 60 FPS Canvas Mouse & Wheel
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      zoomAt(e.clientX - rect.left, e.clientY - rect.top, e.deltaY < 0 ? 1.24 : (1 / 1.24));
+    }, { passive: false });
+
+    canvas.addEventListener('mousedown', (e) => {
+      const tab = activeTab(); if (!tab) return;
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+      if (state.measureActive && e.button === 0) {
+        const w = screenToWorld(sx, sy, tab);
+        if (!tab.measurePts || tab.measurePts.length >= 2) {
+          tab.measurePts = [w]; $('measureHint').textContent = '📏 बिंदु #2 पर क्लिक करें'; $('measureVal').textContent = '';
+        } else {
+          tab.measurePts.push(w);
+          const dPt = Math.hypot(tab.measurePts[1].x - tab.measurePts[0].x, tab.measurePts[1].y - tab.measurePts[0].y);
+          $('measureHint').textContent = '📏 दूरी:'; $('measureVal').textContent = formatDistance(dPt, tab);
+        }
+        scheduleRender(); return;
+      }
+      if (e.button === 0 || e.button === 1) {
+        dragging = true;
+        dragStart = { x: e.clientX, y: e.clientY };
+        dragViewStart = { x: tab.view.x, y: tab.view.y };
+        canvas.classList.add('dragging');
+      }
+    });
+
+    root.addEventListener('mousemove', (e) => {
+      const tab = activeTab(); if (!tab) return;
+      if (dragging && dragStart && dragViewStart) {
+        tab.view.x = dragViewStart.x + (e.clientX - dragStart.x);
+        tab.view.y = dragViewStart.y + (e.clientY - dragStart.y);
+        scheduleRender(); return;
+      }
+      if (mmDragging) { jumpFromMinimap(e); return; }
+      if (state.measureActive && tab.measurePts && tab.measurePts.length === 1) {
+        const rect = canvas.getBoundingClientRect();
+        mouseWorld = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, tab);
+        scheduleRender();
+      }
+    });
+
+    root.addEventListener('mouseup', () => {
+      if (dragging) { dragging = false; canvas.classList.remove('dragging'); scheduleRender(); scheduleHdPatch(); }
+      if (mmDragging) { mmDragging = false; scheduleHdPatch(); }
+    });
+    canvas.addEventListener('dblclick', () => { if (!state.measureActive) fitPage(activeTab()); });
+
+    const jumpFromMinimap = (e) => {
+      const tab = activeTab(); if (!tab || !tab._mmTransform) return;
+      const rect = mmCanvas.getBoundingClientRect();
+      const mt = tab._mmTransform;
+      const wx = (e.clientX - rect.left - mt.ox) / mt.sc;
+      const wy = (e.clientY - rect.top - mt.oy) / mt.sc;
+      tab.view.x = viewW * 0.5 - wx * tab.view.zoom;
+      tab.view.y = viewH * 0.5 - wy * tab.view.zoom;
+      scheduleRender();
+    };
+    mmCanvas.addEventListener('mousedown', (e) => { mmDragging = true; jumpFromMinimap(e); });
+
+    // Keyboard shortcuts
+    root.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('searchInput').focus(); $('searchInput').select(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); triggerOpen(); return; }
+      if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT')) return;
+      const t = activeTab();
+      if (e.key === '+' || e.key === '=') zoomAt(viewW * 0.5, viewH * 0.5, 1.3);
+      else if (e.key === '-') zoomAt(viewW * 0.5, viewH * 0.5, 1 / 1.3);
+      else if (e.key === '0') fitPage(t);
+      else if (e.key.toLowerCase() === 'm') { state.showMinimap = !state.showMinimap; updateToolbarState(); scheduleRender(); }
+      else if (e.key.toLowerCase() === 'l') { state.activePanel = 'layers'; state.sidebarOpen = true; renderSidebar(); setTimeout(() => resizeCanvas(true), 20); }
+      else if (e.key.toLowerCase() === 'r' && t) { t.userRot = ((t.userRot || 0) + 90) % 360; t._mmCache = null; fitPage(t); }
+      else if (e.key === 'PageDown' && t && t.pageIndex < t.pageCount - 1) loadTabPage(t, t.pageIndex + 1, false);
+      else if (e.key === 'PageUp' && t && t.pageIndex > 0) loadTabPage(t, t.pageIndex - 1, false);
+      else if (e.key === 'Escape') {
+        const zm = $('zoomMenu');
+        if (zm && !zm.classList.contains('hidden')) { closeZoomMenu(); return; }
+        if (state.measureActive) $('btnMeasureClear').click();
+        else { $('searchInput').value = ''; runSearch(''); }
+      }
+    });
+  }
+
+  async function bootstrap() {
+    renderSidebar();
+    resizeCanvas(false);
+    wireEvents();
+    const invoke = getTauriInvoke();
+    if (invoke) {
+      try { await invoke('show_main_window'); } catch (_) {}
+      setTimeout(() => resizeCanvas(true), 120);
+      try {
+        const launchPaths = await invoke('get_launch_files');
+        if (Array.isArray(launchPaths) && launchPaths.length) {
+          for (let i = 0; i < launchPaths.length; i++) {
+            const resp = await invoke('read_local_pdf', { path: launchPaths[i] });
+            if (resp && resp.ok && resp.base64Data) {
+              await openPdfBytes(resp.name, base64ToUint8(resp.base64Data));
+            }
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  bootstrap();
+})(typeof window !== 'undefined' ? window : this);

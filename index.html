@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FastPlanPDF — 60 FPS CAD Engineering PDF Reader</title>
+  <link rel="stylesheet" href="styles/app.css" />
+</head>
+<body data-paper="white">
+  <div class="app-shell">
+    <!-- 1. Multi-Tab Strip -->
+    <div class="tab-bar">
+      <div class="brand-pill" title="FastPlanPDF">
+        <span class="logo-pdf" aria-label="PDF">PDF</span>
+        <span>FastPlanPDF</span>
+      </div>
+      <div id="tabsList" class="tabs-list"></div>
+      <button id="btnAddTab" class="tab-add-btn" title="Open another PDF (Ctrl+O)">+ खोलें</button>
+    </div>
+
+    <!-- 2. PDF24-Style Single Compact Toolbar -->
+    <div class="toolbar">
+      <button class="tb-btn icon-only placeholder" data-ph="Home" title="Home (Placeholder)">🏠</button>
+      <button id="btnOpen" class="tb-btn icon-only" title="Open PDF (Ctrl+O)">📂</button>
+      <input id="fileInput" type="file" accept=".pdf,application/pdf" multiple style="display:none" />
+      <button class="tb-btn icon-only placeholder" data-ph="Save" title="Save (Placeholder)">💾</button>
+      <button class="tb-btn icon-only placeholder" data-ph="Print" title="Print (Placeholder)">🖨️</button>
+      <button id="btnToggleSidebar" class="tb-btn icon-only active" title="Toggle Left Sidebar">◧</button>
+
+      <div class="tb-sep"></div>
+
+      <div class="page-nav">
+        <button id="btnPrevPage" class="tb-btn icon-only" title="Previous Page (PgUp)">←</button>
+        <button id="btnNextPage" class="tb-btn icon-only" title="Next Page (PgDn)">→</button>
+        <input id="pageInput" class="page-input" type="number" min="1" value="1" />
+        <span id="pageTotal" class="page-total">/ 0</span>
+      </div>
+
+      <div class="tb-sep"></div>
+
+      <button id="btnZoomOut" class="tb-btn icon-only" title="Zoom Out (-)">⊖</button>
+      <button id="btnZoomIn" class="tb-btn icon-only" title="Zoom In (+)">⊕</button>
+      <div class="zoom-dd" id="zoomDd">
+        <button id="zoomBtn" class="zoom-select" type="button" title="Zoom Preset" aria-haspopup="listbox" aria-expanded="false">
+          <span id="zoomBtnText">100%</span>
+          <span class="zoom-caret">▾</span>
+        </button>
+      </div>
+
+      <div class="tb-sep"></div>
+
+      <button id="btnPanTool" class="tb-btn icon-only active" title="Hand Pan Tool (Drag to Move)">✋</button>
+      <button id="btnRotCCW" class="tb-btn icon-only" title="Rotate Left 90°">↺</button>
+      <button id="btnRotCW" class="tb-btn icon-only" title="Rotate Right 90° (R)">↻</button>
+      <button id="btnFitWidth" class="tb-btn icon-only" title="Fit Width">↔</button>
+      <button id="btnFitPage" class="tb-btn icon-only" title="Fit Page (0 / Double-Click)">⤢</button>
+      <button id="btnMeasure" class="tb-btn icon-only" title="2-Point Distance Measure (D)">📏</button>
+      <button id="btnMinimap" class="tb-btn icon-only active" title="Toggle Corner Minimap (M)">🗺️</button>
+
+      <div class="tb-sep"></div>
+
+      <div class="mode-pill" title="60 FPS Vector CAD vs HD Raster">
+        <button id="btnModeVector" class="active">⚡ Vector</button>
+        <button id="btnModeRaster">🖼️ Raster</button>
+      </div>
+
+      <button id="btnPaperTheme" class="tb-btn icon-only" title="Toggle White Paper / Dark CAD Sheet">🌙</button>
+
+      <div class="tb-spacer"></div>
+
+      <!-- Inline Top-Right Search Box -->
+      <div class="tb-search-wrap">
+        <span style="color:#717684;font-size:12px">🔍</span>
+        <input id="searchInput" type="text" placeholder="Search (Ctrl+F)..." />
+        <span id="searchCount" class="tb-search-cnt"></span>
+        <button id="btnSearchPrev" class="tb-search-nav" title="Previous (Shift+Enter)">▲</button>
+        <button id="btnSearchNext" class="tb-search-nav" title="Next (Enter)">▼</button>
+        <button id="btnSearchClear" class="tb-search-nav" title="Clear (Esc)">✕</button>
+      </div>
+
+      <button class="tb-btn icon-only placeholder" data-ph="Download / Export" title="Export (Placeholder)">⬇</button>
+      <button class="tb-btn icon-only placeholder" data-ph="More Tools" title="More (Placeholder)">⋮</button>
+    </div>
+
+    <!-- 3. Main Workspace: Left Icon Rail + Left Sidebar + Canvas Stage -->
+    <div class="workspace">
+      <!-- Vertical Left Icon Rail (PDF24 Style) -->
+      <div class="left-rail">
+        <button class="rail-btn active" data-panel="thumbs" title="Page Thumbnails">🖼️</button>
+        <button class="rail-btn" data-panel="layers" title="AutoCAD / Color Layers (L)">📑</button>
+        <button class="rail-btn placeholder" data-panel="bookmarks" title="Bookmarks / Outline (Placeholder)">🔖</button>
+        <button class="rail-btn placeholder" data-panel="attach" title="Attachments (Placeholder)">📎</button>
+        <button class="rail-btn" data-panel="info" title="Document Info">ℹ️</button>
+        <button class="rail-btn placeholder" data-panel="annotate" title="Annotate / Markup (Placeholder)">✏️</button>
+        <button class="rail-btn placeholder" data-panel="sign" title="Sign & Stamp (Placeholder)">✍️</button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn" data-panel="settings" title="Viewer Settings">⚙️</button>
+      </div>
+
+      <!-- Collapsible Left Panel -->
+      <aside id="leftSidebar" class="left-sidebar">
+        <div class="sb-subbar">
+          <span id="sbTitle">Thumbnails</span>
+          <div id="sbTools" class="sb-mini-tools"></div>
+        </div>
+        <div id="sbBody" class="sb-body"></div>
+      </aside>
+
+      <!-- High-Speed Main Viewport Stage -->
+      <div id="stageWrap" class="stage-wrap">
+        <canvas id="mainCanvas"></canvas>
+
+        <!-- Search Results Dropdown -->
+        <div id="searchPop" class="search-pop hidden"></div>
+
+        <!-- Measure Pill -->
+        <div id="measureBar" class="measure-bar hidden">
+          <span id="measureHint">📏 बिंदु #1 पर क्लिक करें</span>
+          <span id="measureVal" class="measure-val"></span>
+          <button id="btnCalibrate" class="tb-btn" style="height:22px;font-size:11px;border-color:#454852">⚙️ Scale</button>
+          <button id="btnMeasureClear" class="tb-btn icon-only" style="height:22px;width:22px">✕</button>
+        </div>
+
+        <!-- Corner Minimap (Overview Radar) -->
+        <div id="minimapBox" class="minimap-box hidden">
+          <div class="mm-hdr">
+            <span>🗺️ Overview</span>
+            <button id="btnHideMinimap" class="sb-mini-btn" style="height:17px;padding:0 4px">✕</button>
+          </div>
+          <canvas id="minimapCanvas" width="212" height="142"></canvas>
+        </div>
+
+        <!-- Welcome / Drop PDF -->
+        <div id="emptyDrop" class="empty-drop">
+          <div class="empty-card">
+            <h1>⚡ FastPlanPDF</h1>
+            <p>बड़ी A0/A1 AutoCAD व इंजीनियरिंग PDF ड्रॉइंग्स के लिए <b>60 FPS</b> तेज़ ज़ूम, ड्रैग-पैन, पाइप/लेवल <b>Ctrl+F</b> सर्च और कॉर्नर मिनिमैप।</p>
+            <div class="empty-feats">
+              <div>⚡ <b>180k+ लाइनें 60 FPS</b> (Spatial Grid + LOD)</div>
+              <div>🧭 <b>ऑटो-रोटेशन फ़िक्स</b> (सही सीधा व्यू)</div>
+              <div>🔍 <b>Ctrl+F पिनपॉइंट</b> (ऑटो-ज़ूम हाइलाइट)</div>
+              <div>🖼️ <b>हाइब्रिड Vector + Raster</b> (स्कैन PDF भी)</div>
+            </div>
+            <button id="btnHeroOpen" class="tb-btn active" style="height:36px;padding:0 20px;font-size:13px">📂 PDF फ़ाइल खोलें (या यहाँ ड्रैग करें)</button>
+          </div>
+        </div>
+
+        <div id="dragOverlay" class="drag-overlay hidden">📄 PDF फ़ाइल यहाँ छोड़ें (Drop PDF to Open)</div>
+
+        <div id="busyPill" class="busy-pill hidden">
+          <span class="spinner"></span>
+          <span id="busyText">PDF लोड हो रही है…</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. Bottom Status Strip -->
+    <div class="status-bar">
+      <div id="statusLeft">तैयार — कोई भी बड़ी AutoCAD या स्कैन PDF खोलें (Ctrl+O)</div>
+      <div>
+        <span id="statusMode" class="status-pill">—</span>
+        <span id="statusMetrics" style="margin-left:8px"></span>
+      </div>
+    </div>
+  </div>
+
+  <div id="zoomMenu" class="zoom-menu hidden" role="listbox">
+    <button type="button" class="zoom-opt" data-zoom="fit">Fit Page</button>
+    <button type="button" class="zoom-opt" data-zoom="width">Fit Width</button>
+    <div class="zoom-sep"></div>
+    <button type="button" class="zoom-opt" data-zoom="0.25">25%</button>
+    <button type="button" class="zoom-opt" data-zoom="0.5">50%</button>
+    <button type="button" class="zoom-opt" data-zoom="1">100%</button>
+    <button type="button" class="zoom-opt" data-zoom="2">200%</button>
+    <button type="button" class="zoom-opt" data-zoom="4">400%</button>
+    <button type="button" class="zoom-opt" data-zoom="8">800%</button>
+    <button type="button" class="zoom-opt" data-zoom="16">1600%</button>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <!-- Local Offline Engines -->
+  <script src="src/vendor/pdf.min.js"></script>
+  <script src="src/pdf_core.js"></script>
+  <script src="src/pdf_vector.js"></script>
+  <script src="src/pdf_raster.js"></script>
+  <script src="src/viewer_app.js"></script>
+</body>
+</html>

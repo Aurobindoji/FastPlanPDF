@@ -1,0 +1,120 @@
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+const VectorEngine = require('../src/pdf_vector.js');
+
+/**
+ * Minimal valid PDF 1.4 generator for deterministic, self-contained engine tests.
+ */
+function buildSyntheticPdf({ width = 1000, height = 800, rotate = 0, stream = '', includeImage = false }) {
+  const objects = [];
+  const addObj = (body) => {
+    objects.push(body);
+    return objects.length;
+  };
+
+  const fSansId = addObj('<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding >>');
+  const fBoldId = addObj('<< /Type /Font /Subtype /TrueType /BaseFont /Arial-BoldMT /Encoding /WinAnsiEncoding >>');
+  const imgId = includeImage
+    ? addObj('<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n123456789012\nendstream')
+    : null;
+  const contentId = addObj(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
+  const xobjDict = includeImage ? `/XObject << /Im1 ${imgId} 0 R >>` : '';
+  const resDict = `<< /Font << /F1 ${fSansId} 0 R /F2 ${fBoldId} 0 R >> ${xobjDict} >>`;
+  const pageId = addObj(`<< /Type /Page /Parent 0 0 R /MediaBox [0 0 ${width} ${height}] /Rotate ${rotate} /Resources ${resDict} /Contents ${contentId} 0 R >>`);
+  const pagesId = addObj(`<< /Type /Pages /Kids [${pageId} 0 R] /Count 1 >>`);
+  objects[pageId - 1] = objects[pageId - 1].replace('/Parent 0 0 R', `/Parent ${pagesId} 0 R`);
+  const catalogId = addObj(`<< /Type /Catalog /Pages ${pagesId} 0 R >>`);
+
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(Buffer.byteLength(pdf, 'latin1'));
+    pdf += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
+  }
+  const xrefPos = Buffer.byteLength(pdf, 'latin1');
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(pdf, 'latin1'));
+}
+
+(async () => {
+  console.log('Running FastPlanPDF v1.0 Engine Tests...');
+
+  // 1. Vector CAD PDF: 0-width hairlines, explicit stroke widths, solid b/f* fills, exact un-clamped CAD text & Tz scale
+  const cadLines = [];
+  for (let i = 0; i < 210; i++) {
+    cadLines.push(`0 w 0 0.8 0 RG ${20 + i * 4} 100 m ${20 + i * 4} 650 l S`);
+  }
+  // Explicit thick stroke (2.5 pt)
+  cadLines.push('2.5 w 0.5 0 1 RG 50 200 m 450 200 l S');
+  // AutoCAD-style triangulated solid fill (b with matching fill/stroke & 0 w hairline)
+  cadLines.push('0 w 0.93 0.12 0.14 rg 0.93 0.12 0.14 RG 100 300 m 160 300 l 130 350 l b');
+  // Even-odd compound fill with hole (f*)
+  cadLines.push('0.2 0.4 0.9 rg 200 300 m 280 300 l 280 380 l 200 380 l h 220 320 m 260 320 l 260 360 l 220 360 l h f*');
+  // Un-clamped small CAD label (0.65 pt) + bold heading + Tz horizontal scale
+  cadLines.push('BT /F1 0.65 Tf 1 0 0 1 120 420 Tm (STATION-A1) Tj ET');
+  cadLines.push('BT /F2 14 Tf 80 Tz 1 0 0 1 50 740 Tm (MASTER PLAN LAYOUT) Tj ET');
+
+  const cadBytes = buildSyntheticPdf({ width: 1000, height: 800, rotate: 0, stream: cadLines.join('\n') });
+  const cadInfo = await VectorEngine.inspectPdfBytes(cadBytes);
+  assert(cadInfo.ok && cadInfo.pageCount === 1, 'CAD PDF inspected cleanly');
+  const vp = await VectorEngine.buildVectorPage(cadInfo.doc, 0);
+  assert(vp.ok && vp.isRichVector, 'Vector CAD page classified as Rich Vector');
+  assert(vp.lines.length >= 141, `Extracted ${vp.lines.length} stroked lines`);
+  assert(vp.lines.filter((l) => l.lw === 0).length >= 140, 'Preserved exact 0-width PDF hairlines');
+  assert(vp.lines.some((l) => Math.abs(l.lw - 2.5) < 0.05), 'Preserved explicit 2.5pt stroke width');
+  assert(vp.fills.length === 2 && vp.fillGrid instanceof Map, `Extracted ${vp.fills.length} solid fills into fillGrid`);
+  assert(vp.fills[0].seam === true && vp.fills[0].rule === 'nonzero', 'AutoCAD b-fill seam flag preserved');
+  assert(vp.fills[1].rule === 'evenodd' && vp.fills[1].polys.length === 2, 'Compound evenodd f* fill with hole preserved');
+
+  const smallHit = VectorEngine.searchTexts(vp.texts, 'station-a1', 5)[0];
+  assert(smallHit && Math.abs(smallHit.fontSize - 0.65) < 0.02, `Exact un-clamped 0.65pt font preserved (got ${smallHit && smallHit.fontSize})`);
+  assert(smallHit.fontWeight === '400', 'Regular font weight preserved');
+
+  const boldHit = VectorEngine.searchTexts(vp.texts, 'MASTER PLAN', 5)[0];
+  assert(boldHit && boldHit.fontWeight === '700' && Math.abs(boldHit.scaleXRatio - 0.8) < 0.02, 'Bold weight & Tz=80 horizontal scale preserved');
+  assert(vp.lineGrid instanceof Map && vp.lineGrid.size > 5, 'O(1) spatial lineGrid built');
+  assert(vp.layers.length >= 2, `Virtual color layers created (${vp.layers.length})`);
+  console.log(`  [PASS] Synthetic CAD Vector PDF: ${vp.lines.length} lines, ${vp.fills.length} fills, ${vp.texts.length} texts, ${vp.layers.length} layers`);
+
+  // 2. 180-degree Rotated Page -> must bake upright coords and text angle (~0 rad)
+  const rotStream = 'BT /F2 18 Tf -1 0 0 -1 500 100 Tm (UPRIGHT TITLE) Tj ET\n0 w 0 0 0 RG 10 10 m 990 10 l S';
+  const rotBytes = buildSyntheticPdf({ width: 1000, height: 800, rotate: 180, stream: rotStream });
+  const rotVp = await VectorEngine.buildVectorPage(rotBytes, 0);
+  assert(rotVp.ok && rotVp.pageRotate === 180, '180° rotation detected');
+  const titleHit = VectorEngine.searchTexts(rotVp.texts, 'UPRIGHT TITLE', 5)[0];
+  assert(titleHit && titleHit.y < 150 && Math.abs(titleHit.angleRad) < 0.05, `180° rotated title baked upright at top (y=${titleHit && titleHit.y.toFixed(1)}, ang=${titleHit && titleHit.angleRad.toFixed(3)})`);
+  console.log(`  [PASS] 180° Rotated PDF Upright Baking: y=${titleHit.y.toFixed(1)}, angle=${(titleHit.angleRad * 180 / Math.PI).toFixed(1)}°`);
+
+  // 3. Scanned Image PDF -> must auto-detect HD Raster mode (isRichVector === false, imageCount >= 1)
+  const scanStream = 'q 800 0 0 600 0 0 cm /Im1 Do Q';
+  const scanBytes = buildSyntheticPdf({ width: 800, height: 600, rotate: 0, stream: scanStream, includeImage: true });
+  const scanVp = await VectorEngine.buildVectorPage(scanBytes, 0);
+  assert(scanVp.ok && scanVp.imageCount === 1 && !scanVp.isRichVector, 'Scanned PDF auto-classified as HD Raster');
+  console.log('  [PASS] Scanned Image PDF Auto-Detection: imageCount=1 -> HD Raster');
+
+  // 4. Optional local benchmark PDF via env var FASTPLAN_BENCH_PDF
+  const benchPath = process.env.FASTPLAN_BENCH_PDF;
+  if (benchPath && fs.existsSync(benchPath)) {
+    const bBytes = new Uint8Array(fs.readFileSync(benchPath));
+    const bVp = await VectorEngine.buildVectorPage(bBytes, 0);
+    assert(bVp.ok, 'Benchmark PDF parsed cleanly');
+    console.log(`  [PASS] Local Benchmark PDF: ${bVp.lines.length} lines, ${bVp.fills.length} fills, ${bVp.texts.length} texts in ${bVp.parseMs} ms`);
+  }
+
+  // 5. Verify offline pdf.js vendor files when staged
+  const vDir = path.join(__dirname, '..', 'src', 'vendor');
+  if (fs.existsSync(vDir)) {
+    assert(fs.existsSync(path.join(vDir, 'pdf.min.js')) && fs.existsSync(path.join(vDir, 'pdf.worker.min.js')), 'Bundled offline pdf.js & worker present');
+    console.log('  [PASS] Offline pdf.js UMD + Worker bundle verified');
+  }
+
+  console.log('\nAll FastPlanPDF v1.0 Tests PASSED!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
