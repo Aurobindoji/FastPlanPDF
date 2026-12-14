@@ -6,7 +6,7 @@ const VectorEngine = require('../src/pdf_vector.js');
 /**
  * Minimal valid PDF 1.4 generator for deterministic, self-contained engine tests.
  */
-function buildSyntheticPdf({ width = 1000, height = 800, rotate = 0, stream = '', includeImage = false }) {
+function buildSyntheticPdf({ width = 1000, height = 800, rotate = 0, stream = '', includeImage = false, extraFont = null }) {
   const objects = [];
   const addObj = (body) => {
     objects.push(body);
@@ -15,12 +15,16 @@ function buildSyntheticPdf({ width = 1000, height = 800, rotate = 0, stream = ''
 
   const fSansId = addObj('<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding >>');
   const fBoldId = addObj('<< /Type /Font /Subtype /TrueType /BaseFont /Arial-BoldMT /Encoding /WinAnsiEncoding >>');
+  const fExtraId = extraFont
+    ? addObj(`<< /Type /Font /Subtype /TrueType /BaseFont /${extraFont} /Encoding /WinAnsiEncoding >>`)
+    : null;
   const imgId = includeImage
     ? addObj('<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n123456789012\nendstream')
     : null;
   const contentId = addObj(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
   const xobjDict = includeImage ? `/XObject << /Im1 ${imgId} 0 R >>` : '';
-  const resDict = `<< /Font << /F1 ${fSansId} 0 R /F2 ${fBoldId} 0 R >> ${xobjDict} >>`;
+  const extraFontEntry = fExtraId ? `/F3 ${fExtraId} 0 R` : '';
+  const resDict = `<< /Font << /F1 ${fSansId} 0 R /F2 ${fBoldId} 0 R ${extraFontEntry} >> ${xobjDict} >>`;
   const pageId = addObj(`<< /Type /Page /Parent 0 0 R /MediaBox [0 0 ${width} ${height}] /Rotate ${rotate} /Resources ${resDict} /Contents ${contentId} 0 R >>`);
   const pagesId = addObj(`<< /Type /Pages /Kids [${pageId} 0 R] /Count 1 >>`);
   objects[pageId - 1] = objects[pageId - 1].replace('/Parent 0 0 R', `/Parent ${pagesId} 0 R`);
@@ -96,6 +100,17 @@ function buildSyntheticPdf({ width = 1000, height = 800, rotate = 0, stream = ''
   const scanVp = await VectorEngine.buildVectorPage(scanBytes, 0);
   assert(scanVp.ok && scanVp.imageCount === 1 && !scanVp.isRichVector, 'Scanned PDF auto-classified as HD Raster');
   console.log('  [PASS] Scanned Image PDF Auto-Detection: imageCount=1 -> HD Raster');
+
+  // 4. A4 Word/Office Document with Table Fills (0 CAD lines) + Custom/Indic Embedded Font -> must auto-detect HD Raster!
+  const wordOps = [];
+  for (let i = 0; i < 200; i++) {
+    wordOps.push(`0 0 0 rg 40 ${100 + i * 3} 500 0.5 re f`);
+  }
+  wordOps.push('BT /F3 12 Tf 1 0 0 1 60 720 Tm (dk;kZy; fVIi.kh) Tj ET');
+  const wordBytes = buildSyntheticPdf({ width: 595, height: 842, rotate: 0, stream: wordOps.join('\n'), extraFont: 'ABCDEE+KrutiDev010' });
+  const wordVp = await VectorEngine.buildVectorPage(wordBytes, 0);
+  assert(wordVp.ok && wordVp.hasCustomFont === true && !wordVp.isRichVector, 'Word/Indic-font A4 PDF auto-classified as HD Raster');
+  console.log(`  [PASS] Word/Custom-Font A4 Guard: lines=${wordVp.lines.length}, fills=${wordVp.fills.length}, customFont=${wordVp.hasCustomFont} -> HD Raster`);
 
   // 4. Optional local benchmark PDF via env var FASTPLAN_BENCH_PDF
   const benchPath = process.env.FASTPLAN_BENCH_PDF;

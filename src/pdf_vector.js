@@ -82,6 +82,7 @@
     const fills = [];
     const texts = [];
     let imageCount = 0;
+    let hasCustomFont = false;
     const layerMap = new Map();
     const layerOffMap = new Map();
 
@@ -187,6 +188,7 @@
       const rgb = gs.textRenderMode === 1 ? gs.strokeRgb : gs.fillRgb;
       const rgbHex = rgbToHex(rgb[0], rgb[1], rgb[2]);
       const fm = (fontMetaMap && fontMetaMap.get(gs.fontKey)) || null;
+      if (fm && fm.custom && gs.textRenderMode !== 3) hasCustomFont = true;
       const ly = ensureLayer(layer, rgbHex);
       ly.textCount++;
       texts.push({
@@ -214,15 +216,20 @@
       const fontDict = doc.resolve(res.Font) || {};
       const fontDecoders = await buildFontDecoders(doc, fontDict);
       const fontMetaMap = new Map();
+      const customIndicRe = /kruti|devlys|chanakya|mangal|kokila|aparajita|utsaah|nirmala|devanagari|hindi|shree|walkman|kundli|aps-dv|lohit|gargi|samyak|chandas|sakal|marathi|gujarati|bengali|tamil|telugu|kannada|malayalam|gurmukhi|punjabi|urdu|arabic|wingding|webding|marlett/i;
+      const stdLatinCadRe = /(?:^|[+/\s_-])(arial|helvetica|times|courier|calibri|cambria|segoe|tahoma|verdana|georgia|trebuchet|garamond|roboto|inter|opensans|lato|consolas|technic|simplex|roman|iso|txt|swis|swiss|goth|monotxt|complex|blueprint|autocad|cad|sans|serif|mono)/i;
       Object.keys(fontDict).forEach((fk) => {
         const fd = doc.resolve(fontDict[fk]);
         const bf = String((fd && fd.BaseFont) || '');
-        const weight = /bold|black|heavy|demi/i.test(bf) ? '700' : '400';
-        const italic = /italic|oblique/i.test(bf);
-        const family = /times|roman|serif|cambria|georgia/i.test(bf)
+        const cleanBf = bf.replace(/^\//, '').replace(/^[A-Z]{6}\+/, '');
+        const weight = /bold|black|heavy|demi/i.test(cleanBf) ? '700' : '400';
+        const italic = /italic|oblique/i.test(cleanBf);
+        const family = /times|roman|serif|cambria|georgia/i.test(cleanBf)
           ? 'serif'
-          : (/courier|mono|consolas/i.test(bf) ? 'mono' : 'sans');
-        fontMetaMap.set(fk, { weight, italic, family });
+          : (/courier|mono|consolas/i.test(cleanBf) ? 'mono' : 'sans');
+        const isSubset = /\+/.test(bf);
+        const custom = customIndicRe.test(cleanBf) || (isSubset && cleanBf.length > 0 && !stdLatinCadRe.test(cleanBf));
+        fontMetaMap.set(fk, { weight, italic, family, custom });
       });
 
       const tagToLayer = new Map();
@@ -586,7 +593,12 @@
     }
 
     const layers = Array.from(layerMap.values()).sort((a, b) => (b.lineCount + (b.fillCount || 0) + b.textCount) - (a.lineCount + (a.fillCount || 0) + a.textCount));
-    const isRichVector = (lines.length + fills.length) >= 120 || ((lines.length + fills.length) >= 30 && texts.length >= 15 && imageCount === 0);
+    const isLargeSheet = Math.max(pageW, pageH) >= 950;
+    const isRichVector = !hasCustomFont && imageCount === 0 && (
+      lines.length >= 250 ||
+      (isLargeSheet && (lines.length + fills.length) >= 120) ||
+      (lines.length >= 80 && lines.length >= texts.length)
+    );
 
     return {
       ok: true,
@@ -605,6 +617,7 @@
       textGrid,
       metersPerPt,
       imageCount,
+      hasCustomFont,
       isRichVector,
       parseMs: Date.now() - t0
     };
