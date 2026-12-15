@@ -26,7 +26,7 @@
 
 ---
 
-## Android App (v1.1.15)
+## Android App (v1.1.16)
 
 A clean phone reader that uses the same Vector + HD Raster engines, fully offline.
 
@@ -47,9 +47,9 @@ A clean phone reader that uses the same Vector + HD Raster engines, fully offlin
 
 Grab the latest lightweight binaries from [**GitHub Releases**](https://github.com/Aurobindoji/FastPlanPDF/releases):
 
-- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.15.apk`
-- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.1.15.exe`
-- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.1.15.exe`
+- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.16.apk`
+- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.1.16.exe`
+- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.1.16.exe`
 
 Already have the Android app? Open **☰ → Check for Updates** to get the newest APK (from v1.1.9 on, the update downloads and installs from inside the app).
 
