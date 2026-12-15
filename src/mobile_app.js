@@ -45,6 +45,10 @@
       go: 'जाएँ',
       langLabel: 'भाषा',
       aboutApp: 'ऐप के बारे में',
+      shareApp: 'ऐप शेयर करें',
+      shareTitle: 'शेयर करें',
+      shareDoc: 'यह PDF शेयर करें',
+      shareAppApk: 'FastPlanPDF ऐप (APK) शेयर करें',
       aboutDesc: 'बड़े इंजीनियरिंग प्लान (A0/A1 AutoCAD, GIS) और सैकड़ों पेजों की PDF के लिए 60 FPS वेक्टर व HD रास्टर व्यूअर।',
       aboutTrust: '100% ऑफ़लाइन • शून्य ट्रैकिंग • शून्य विज्ञापन',
       otherAppsHdr: 'अन्य ऐप्स भी देखें — पूर्ण ऑफ़लाइन, शून्य ट्रैकिंग, शून्य विज्ञापन',
@@ -82,6 +86,10 @@
       go: 'Go',
       langLabel: 'Language',
       aboutApp: 'About App',
+      shareApp: 'Share App',
+      shareTitle: 'Share',
+      shareDoc: 'Share this PDF',
+      shareAppApk: 'Share FastPlanPDF app (APK)',
       aboutDesc: 'Ultra-fast 60 FPS CAD vector & HD raster PDF viewer for large engineering plans and multi-page documents.',
       aboutTrust: 'Full Offline • Zero Telemetry Tracking • Zero Ads',
       otherAppsHdr: 'Check out other apps — Full Offline, Zero Telemetry Tracking, Zero Ads',
@@ -122,6 +130,11 @@
     if ($('mUpdClose')) $('mUpdClose').textContent = tr('updateClose');
     if ($('mUpdDownload')) $('mUpdDownload').textContent = tr('updateDownload');
     if ($('mAboutLbl')) $('mAboutLbl').textContent = tr('aboutApp');
+    if ($('mShareAppLbl')) $('mShareAppLbl').textContent = tr('shareApp');
+    if ($('mShareTitle')) $('mShareTitle').textContent = tr('shareTitle');
+    if ($('mShareDocLbl')) $('mShareDocLbl').textContent = tr('shareDoc');
+    if ($('mShareAppSheetLbl')) $('mShareAppSheetLbl').textContent = tr('shareAppApk');
+    if ($('mShareCancel')) $('mShareCancel').textContent = tr('cancel');
     if ($('mAboutDesc')) $('mAboutDesc').textContent = tr('aboutDesc');
     if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
     if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
@@ -1274,7 +1287,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.14';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.15';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1364,7 +1377,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.14').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.15').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1395,7 +1408,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.14', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.15', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -1414,7 +1427,18 @@
     $('mBtnSearchClear').addEventListener('click', () => { $('mSearchInput').value = ''; runSearch(''); });
 
     // Network-Topology Share Button
+    // Share button: choose "this PDF" or "the app itself (APK)"
+    const shareAppApk = () => {
+      if (root.FastPlanAndroid && typeof root.FastPlanAndroid.shareAppApk === 'function') root.FastPlanAndroid.shareAppApk();
+      else showToast(tr('shareOnlyAndroid'));
+    };
+    const closeShare = () => $('mShareSheet').classList.add('hidden');
     $('mBtnShare').addEventListener('click', () => {
+      $('mShareDoc').classList.toggle('hidden', !docState);
+      $('mShareSheet').classList.remove('hidden');
+    });
+    $('mShareDoc').addEventListener('click', () => {
+      closeShare();
       if (!docState) return;
       if (root.FastPlanAndroid && typeof root.FastPlanAndroid.sharePdf === 'function' && docState.androidPdfId) {
         root.FastPlanAndroid.sharePdf(String(docState.androidPdfId), docState.name);
@@ -1422,6 +1446,10 @@
         showToast(tr('shareOnlyAndroid'));
       }
     });
+    $('mShareApp').addEventListener('click', () => { closeShare(); shareAppApk(); });
+    $('mShareCancel').addEventListener('click', closeShare);
+    $('mShareSheet').addEventListener('click', (e) => { if (e.target === $('mShareSheet')) closeShare(); });
+    $('mBtnShareApp').addEventListener('click', () => { setDrawerOpen(false); shareAppApk(); });
 
     // Floating Page Pill -> Jump Modal
     $('mPagePill').addEventListener('click', () => {
@@ -1690,6 +1718,7 @@
   root.__fpHandleAndroidBack = function () {
     if ($('mAboutSheet') && !$('mAboutSheet').classList.contains('hidden')) { $('mAboutSheet').classList.add('hidden'); return 'handled'; }
     if ($('mUpdateSheet') && !$('mUpdateSheet').classList.contains('hidden')) { $('mUpdateSheet').classList.add('hidden'); return 'handled'; }
+    if ($('mShareSheet') && !$('mShareSheet').classList.contains('hidden')) { $('mShareSheet').classList.add('hidden'); return 'handled'; }
     if (!$('mJumpSheet').classList.contains('hidden')) { $('mJumpSheet').classList.add('hidden'); return 'handled'; }
     if (drawerOpen) { setDrawerOpen(false); return 'handled'; }
     if (searchOpen) { setSearchOpen(false); return 'handled'; }

@@ -26,7 +26,7 @@
 
 ---
 
-## Android App (v1.1.14)
+## Android App (v1.1.15)
 
 A clean phone reader that uses the same Vector + HD Raster engines, fully offline.
 
@@ -38,6 +38,7 @@ A clean phone reader that uses the same Vector + HD Raster engines, fully offlin
 - **☰ Menu** (on the Recent Files screen and inside the reader): Recent Files, Open New PDF, Check for Updates, Hindi / English language, About.
 - **In-app updates:** ☰ → Check for Updates downloads the new APK inside the app with a progress bar, checks it (SHA-256, size, package, version) and opens the Android installer. Android asks once to allow installs from this app (Android 17: choose "Always allow").
 - Pages stay centred while scrolling (also in PDFs that mix portrait and landscape pages); Back closes the PDF and returns to Recent Files.
+- **Share app:** the share button (and ☰ → Share App) can also send the app itself as an APK file.
 - Native *Open With PDF* and *Share*; Android 7.0+ (API 24–36).
 
 ---
@@ -46,9 +47,9 @@ A clean phone reader that uses the same Vector + HD Raster engines, fully offlin
 
 Grab the latest lightweight binaries from [**GitHub Releases**](https://github.com/Aurobindoji/FastPlanPDF/releases):
 
-- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.14.apk`
-- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.1.14.exe`
-- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.1.14.exe`
+- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.15.apk`
+- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.1.15.exe`
+- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.1.15.exe`
 
 Already have the Android app? Open **☰ → Check for Updates** to get the newest APK (from v1.1.9 on, the update downloads and installs from inside the app).
 

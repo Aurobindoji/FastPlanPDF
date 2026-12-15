@@ -53,7 +53,7 @@
     <div class="m-splash-spacer"></div>
     <div class="m-splash-foot">
       <div class="m-splash-bar"><span></span></div>
-      <div class="m-splash-ver">v1.1.14</div>
+      <div class="m-splash-ver">v1.1.15</div>
     </div>
   </div>
 
@@ -141,6 +141,10 @@
     <div id="mDrawerSecTitle" class="m-drawer-sec">हाल की फ़ाइलें</div>
     <div id="mDrawerRecents" class="m-drawer-list"></div>
     <div class="m-drawer-foot">
+      <button id="mBtnShareApp" class="m-update-btn" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        <span id="mShareAppLbl">ऐप शेयर करें</span>
+      </button>
       <button id="mBtnAbout" class="m-update-btn" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
         <span id="mAboutLbl">ऐप के बारे में</span>
@@ -148,7 +152,7 @@
       <button id="mBtnUpdate" class="m-update-btn" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
         <span id="mUpdateLbl">अपडेट जाँचें</span>
-        <span id="mUpdateVer" class="m-update-ver">v1.1.14</span>
+        <span id="mUpdateVer" class="m-update-ver">v1.1.15</span>
       </button>
       <div class="m-lang-row">
         <span id="mLangLabel" class="m-lang-lbl">भाषा</span>
@@ -177,6 +181,26 @@
     </div>
   </div>
 
+  <!-- Share: this PDF or the app itself (APK) -->
+  <div id="mShareSheet" class="m-jump-sheet hidden">
+    <div class="m-jump-card">
+      <h3 id="mShareTitle">शेयर करें</h3>
+      <div class="m-share-opts">
+        <button id="mShareDoc" class="m-update-btn" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span id="mShareDocLbl">यह PDF शेयर करें</span>
+        </button>
+        <button id="mShareApp" class="m-update-btn" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          <span id="mShareAppSheetLbl">FastPlanPDF ऐप (APK) शेयर करें</span>
+        </button>
+      </div>
+      <div class="m-jump-actions">
+        <button id="mShareCancel" class="m-btn-ghost" type="button">रद्द करें</button>
+      </div>
+    </div>
+  </div>
+
   <div id="mUpdateSheet" class="m-jump-sheet hidden">
     <div class="m-jump-card">
       <h3 id="mUpdTitle">ऐप अपडेट</h3>
@@ -198,7 +222,7 @@
         <span class="logo-pdf">PDF</span>
         <div>
           <h3 style="margin:0">FastPlanPDF</h3>
-          <div id="mAboutVer" class="m-about-ver">v1.1.14</div>
+          <div id="mAboutVer" class="m-about-ver">v1.1.15</div>
         </div>
       </div>
       <div id="mAboutDesc" class="m-about-desc"></div>

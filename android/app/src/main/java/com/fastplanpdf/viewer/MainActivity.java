@@ -30,6 +30,7 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -181,7 +182,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=18");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=19");
     }
 
     @Override
@@ -681,7 +682,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception ex) {
-                return "1.1.14";
+                return "1.1.15";
             }
         }
 
@@ -763,6 +764,46 @@ public class MainActivity extends Activity {
                         webView.evaluateJavascript("window.__fpOnUpdateResult && window.__fpOnUpdateResult(" + JSONObject.quote(payload) + ");", null);
                     }
                 });
+            }).start();
+        }
+
+        // "Share app": copy this app's own APK to cache/share/FastPlanPDF-<version>.apk and open the share sheet
+        @JavascriptInterface
+        public void shareAppApk() {
+            new Thread(() -> {
+                try {
+                    String ver = getAppVersion();
+                    File dir = new File(getCacheDir(), UpdateApkProvider.SHARE_DIR);
+                    if (!dir.exists()) dir.mkdirs();
+                    File[] old = dir.listFiles();
+                    if (old != null) for (File f : old) f.delete();
+                    File out = new File(dir, "FastPlanPDF-" + ver + ".apk");
+                    try (InputStream in = new FileInputStream(getApplicationInfo().sourceDir);
+                         FileOutputStream fos = new FileOutputStream(out)) {
+                        byte[] buf = new byte[64 * 1024];
+                        int n;
+                        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                    final Uri uri = UpdateApkProvider.buildShareUri(MainActivity.this, out.getName());
+                    final String label = "FastPlanPDF " + ver;
+                    runOnUiThread(() -> {
+                        try {
+                            Intent send = new Intent(Intent.ACTION_SEND);
+                            send.setType("application/vnd.android.package-archive");
+                            send.putExtra(Intent.EXTRA_STREAM, uri);
+                            send.putExtra(Intent.EXTRA_SUBJECT, label);
+                            send.putExtra(Intent.EXTRA_TEXT, label + " (Android) — https://github.com/Aurobindoji/FastPlanPDF/releases/latest");
+                            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            send.setClipData(ClipData.newRawUri(out.getName(), uri));
+                            startActivity(Intent.createChooser(send, "ऐप शेयर करें / Share app"));
+                        } catch (Exception ex) {
+                            Toast.makeText(MainActivity.this, "शेयर करने में त्रुटि: " + ex.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (Exception ex) {
+                    final String msg = ex.getMessage();
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "ऐप शेयर नहीं हो सका: " + msg, Toast.LENGTH_SHORT).show());
+                }
             }).start();
         }
 
