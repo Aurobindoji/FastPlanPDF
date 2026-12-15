@@ -20,6 +20,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
@@ -117,6 +118,13 @@ public class MainActivity extends Activity {
         ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
 
         webView.addJavascriptInterface(new AndroidBridge(), "FastPlanAndroid");
+
+        // Android 13+: with targetSdk 36, Android 16+ never calls onBackPressed() (predictive back),
+        // so Back must be handled through OnBackInvokedDispatcher or it simply closes the app.
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -173,7 +181,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=17");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=18");
     }
 
     @Override
@@ -393,18 +401,24 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (webView != null) {
-            webView.evaluateJavascript(
-                    "(window.__fpHandleAndroidBack ? window.__fpHandleAndroidBack() : 'exit')",
-                    res -> {
-                        if (res == null || !res.contains("handled")) {
-                            runOnUiThread(MainActivity.super::onBackPressed);
-                        }
-                    }
-            );
-        } else {
-            super.onBackPressed();
+        handleBack();
+    }
+
+    // Back: the page closes sheets / drawer / search, then the open PDF (-> Recent Files).
+    // Only on the Recent Files screen does Back leave the app (to the background, like Android does).
+    private void handleBack() {
+        if (webView == null) {
+            moveTaskToBack(true);
+            return;
         }
+        webView.evaluateJavascript(
+                "(window.__fpHandleAndroidBack ? window.__fpHandleAndroidBack() : 'exit')",
+                res -> {
+                    if (res == null || !res.contains("handled")) {
+                        runOnUiThread(() -> moveTaskToBack(true));
+                    }
+                }
+        );
     }
 
     // ---- In-app update (download -> verify -> system installer) ----
@@ -667,7 +681,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception ex) {
-                return "1.1.13";
+                return "1.1.14";
             }
         }
 

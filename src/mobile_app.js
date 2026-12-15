@@ -196,6 +196,7 @@
   let gestureZooming = false;   // pinch or animated zoom running: draw from cached bitmaps, parse no pages
   let flingSpeed = 0;           // current fling speed (px/ms); fast flings skip page parsing to stay smooth
   let zoomAnimId = 0, flingId = 0;
+  let closedToHome = false;     // Back closed a PDF: show Recent Files even if the app was opened via Open With
 
   // Page pill text: "12 / 40", or "पेज 12 / 40" while the scrollbar is being dragged
   function pillText(i) {
@@ -307,11 +308,16 @@
     const v = docState.view;
     const z = v.zoom;
     const ew = effW();
-    const cw = docState.maxW * z;
     const ch = docState.totalH * z;
     const padTop = 60, padBot = 24, sideM = 12;
-    if (cw <= ew - sideM * 2) v.x = (ew - cw) * 0.5;
-    else v.x = Math.min(sideM, Math.max(ew - sideM - cw, v.x));
+    // Horizontal: follow the page under the screen centre (mixed portrait/landscape PDFs).
+    // All pages share one centre line, so a page that fits the width is always centred and never drifts;
+    // a wider (zoomed) page can be panned only within its own edges.
+    const p = (docState.pages && docState.pages.length) ? docState.pages[centerPageIndex()] : null;
+    const left = p ? p.x * z : 0;
+    const pw = p ? p.w * z : docState.maxW * z;
+    if (pw <= ew - sideM * 2) v.x = (ew - pw) * 0.5 - left;
+    else v.x = Math.min(sideM - left, Math.max(ew - sideM - left - pw, v.x));
     if (ch <= viewH - padTop - padBot) v.y = padTop + (viewH - padTop - padBot - ch) * 0.5;
     else v.y = Math.min(padTop, Math.max(viewH - padBot - ch, v.y));
   }
@@ -1056,7 +1062,7 @@
     const hasDoc = Boolean(docState);
     const launchedWithPdf = Boolean(root.FastPlanAndroid && typeof root.FastPlanAndroid.wasLaunchedWithPdf === 'function' && root.FastPlanAndroid.wasLaunchedWithPdf());
     // Never show #mHome while splash is active or while an incoming PDF is opening!
-    const showHome = !hasDoc && splashDone && !incomingPdfPromise && !launchedWithPdf;
+    const showHome = !hasDoc && splashDone && !incomingPdfPromise && (!launchedWithPdf || closedToHome);
     $('mHome').classList.toggle('hidden', !showHome);
     if (showHome) renderRecentListInto($('mHomeRecents'));
 
@@ -1268,7 +1274,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.13';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.14';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1358,7 +1364,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.13').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.14').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1389,7 +1395,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.13', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.14', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -1446,6 +1452,7 @@
     let pDist0 = 0, pZoom0 = 1, pWx = 0, pWy = 0;
     let lastTapTs = 0, lastTapX = 0, lastTapY = 0;
     let samples = [];
+    let panAxis = '';
     let curVx = 0, curVy = 0, stopTs = 0;
     const MAX_FLING = 30; // px/ms
     // Fast swipes get a boost and less friction (strong flick ≈ 20+ pages at fit zoom);
@@ -1520,6 +1527,7 @@
         }
         lastTapTs = now; lastTapX = t.clientX; lastTapY = t.clientY;
         pinching = false; panning = true;
+        panAxis = '';
         sx0 = t.clientX; sy0 = t.clientY;
         lastX = t.clientX; lastY = t.clientY;
         samples = [{ t: now, x: t.clientX, y: t.clientY }];
@@ -1552,9 +1560,17 @@
       } else if (panning && e.touches.length === 1) {
         e.preventDefault();
         const t = e.touches[0];
+        // Lock the direction after the first 12 px: a mostly vertical swipe scrolls straight up/down
+        // (no sideways wobble), a mostly sideways one pans sideways, a diagonal one moves freely
+        if (!panAxis) {
+          const tdx = t.clientX - sx0, tdy = t.clientY - sy0;
+          if (Math.hypot(tdx, tdy) > 12) {
+            panAxis = Math.abs(tdy) > Math.abs(tdx) * 1.3 ? 'v' : (Math.abs(tdx) > Math.abs(tdy) * 1.3 ? 'h' : 'f');
+          }
+        }
         // Incremental move + clamp: reversing direction at an edge responds at once
-        docState.view.x += t.clientX - lastX;
-        docState.view.y += t.clientY - lastY;
+        if (panAxis !== 'v') docState.view.x += t.clientX - lastX;
+        if (panAxis !== 'h') docState.view.y += t.clientY - lastY;
         lastX = t.clientX; lastY = t.clientY;
         clampView();
         const now = Date.now();
@@ -1582,7 +1598,9 @@
           const s0 = samples[0], s1 = samples[samples.length - 1];
           const dt = Math.max(1, s1.t - s0.t);
           if (now - s1.t < 80) {
-            const vx = (s1.x - s0.x) / dt, vy = (s1.y - s0.y) / dt;
+            let vx = (s1.x - s0.x) / dt, vy = (s1.y - s0.y) / dt;
+            if (panAxis === 'v') vx = 0;
+            else if (panAxis === 'h') vy = 0;
             if (Math.hypot(vx, vy) > 0.25) { startFling(vx, vy); flung = true; }
           }
         }
@@ -1675,8 +1693,25 @@
     if (!$('mJumpSheet').classList.contains('hidden')) { $('mJumpSheet').classList.add('hidden'); return 'handled'; }
     if (drawerOpen) { setDrawerOpen(false); return 'handled'; }
     if (searchOpen) { setSearchOpen(false); return 'handled'; }
+    if (docState) { closeDocumentToHome(); return 'handled'; }
     return 'exit';
   };
+
+  // Back with a PDF open: close it and show the Recent Files screen (also when the PDF came via Open With)
+  function closeDocumentToHome() {
+    if (!docState) return;
+    if (flingId) { cancelAnimationFrame(flingId); flingId = 0; }
+    if (zoomAnimId) { cancelAnimationFrame(zoomAnimId); zoomAnimId = 0; }
+    gestureZooming = false; flingSpeed = 0;
+    if (docState.pages) docState.pages.forEach(freePage);
+    docState = null;
+    closedToHome = true;
+    immersive = false;
+    setSearchOpen(false);
+    setBusy(false);
+    syncUi();
+    scheduleRender();
+  }
 
   function bootstrap() {
     applyLanguage();
