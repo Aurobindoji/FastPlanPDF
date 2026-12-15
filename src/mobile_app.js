@@ -780,17 +780,21 @@
         const isCur = i === docState.searchIdx;
         const bw = Math.max(26, (m.text.length * (m.fontSize || 8) * 0.62) * v.zoom + 10);
         const bh = Math.max(16, (m.fontSize || 8) * v.zoom + 8);
+        // The box follows the text direction (rotated pages / vertical labels)
+        ctx.save();
+        ctx.translate(sx, sy);
+        if (m.angleRad) ctx.rotate(m.angleRad);
         ctx.fillStyle = isCur ? 'rgba(250, 204, 21, 0.38)' : 'rgba(59, 130, 246, 0.22)';
         ctx.strokeStyle = isCur ? '#f59e0b' : '#3b82f6';
         ctx.lineWidth = isCur ? 2.4 : 1.3;
-        ctx.fillRect(sx - 4, sy - bh + 4, bw, bh);
-        ctx.strokeRect(sx - 4, sy - bh + 4, bw, bh);
+        ctx.fillRect(-4, -bh + 4, bw, bh);
+        ctx.strokeRect(-4, -bh + 4, bw, bh);
         if (isCur) {
-          const cx = sx + bw * 0.45, cy = sy - bh * 0.45;
-          ctx.beginPath(); ctx.arc(cx, cy, 14 + pulse * 30, 0, Math.PI * 2);
+          ctx.beginPath(); ctx.arc(bw * 0.45, -bh * 0.45, 14 + pulse * 30, 0, Math.PI * 2);
           ctx.strokeStyle = `rgba(245, 158, 11, ${(1 - pulse) * 0.9})`;
           ctx.lineWidth = 2.6; ctx.stroke();
         }
+        ctx.restore();
       }
       ctx.restore();
     }
@@ -1579,7 +1583,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.20';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.21';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1669,7 +1673,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.20').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.21').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1700,7 +1704,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.20', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.21', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }

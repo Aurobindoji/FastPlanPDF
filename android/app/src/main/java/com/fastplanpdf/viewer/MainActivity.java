@@ -199,7 +199,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=24");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=25");
     }
 
     @Override
@@ -340,6 +340,14 @@ public class MainActivity extends Activity {
         });
     }
 
+    // Same entry: same URI, or the same file reached through a new URI (same name AND same size).
+    // A different file that only shares the name (two "plan.pdf") keeps its own entry.
+    private static boolean sameRecent(JSONObject it, String uriStr, String name, long size) {
+        if (uriStr.equals(it.optString("uri"))) return true;
+        long oldSize = it.optLong("size", -1);
+        return name.equals(it.optString("name")) && size > 0 && oldSize == size;
+    }
+
     private void saveRecentItem(String uriStr, String name, long size, String localFile) {
         try {
             SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
@@ -350,7 +358,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < oldArr.length(); i++) {
                 JSONObject it = oldArr.optJSONObject(i);
                 if (it == null) continue;
-                if (uriStr.equals(it.optString("uri")) || name.equals(it.optString("name"))) {
+                if (sameRecent(it, uriStr, name, size)) {
                     if (preservedLocal == null || preservedLocal.isEmpty()) {
                         preservedLocal = it.optString("localFile", "");
                     }
@@ -367,7 +375,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < oldArr.length() && nextArr.length() < 25; i++) {
                 JSONObject it = oldArr.optJSONObject(i);
                 if (it == null) continue;
-                if (uriStr.equals(it.optString("uri")) || name.equals(it.optString("name"))) continue;
+                if (sameRecent(it, uriStr, name, size)) continue;
                 nextArr.put(it);
             }
             sp.edit().putString(KEY_RECENTS, nextArr.toString()).apply();
@@ -706,7 +714,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception ex) {
-                return "1.1.20";
+                return "1.1.21";
             }
         }
 

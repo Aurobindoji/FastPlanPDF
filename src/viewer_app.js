@@ -1279,17 +1279,22 @@
         const isCur = i === tab.searchIdx;
         const bw = Math.max(26, (m.text.length * (m.fontSize || 8) * 0.62) * v.zoom + 10);
         const bh = Math.max(16, (m.fontSize || 8) * v.zoom + 8);
+        // The box follows the text direction (page /Rotate, vertical labels and the user's rotation)
+        const ang = (m.angleRad || 0) + ((tab.userRot || 0) * Math.PI / 180);
+        ctx.save();
+        ctx.translate(sp.x, sp.y);
+        if (ang) ctx.rotate(ang);
         ctx.fillStyle = isCur ? 'rgba(250, 204, 21, 0.36)' : 'rgba(59, 130, 246, 0.22)';
         ctx.strokeStyle = isCur ? '#f59e0b' : '#3b82f6';
         ctx.lineWidth = isCur ? 2.4 : 1.3;
-        ctx.fillRect(sp.x - 4, sp.y - bh + 4, bw, bh);
-        ctx.strokeRect(sp.x - 4, sp.y - bh + 4, bw, bh);
+        ctx.fillRect(-4, -bh + 4, bw, bh);
+        ctx.strokeRect(-4, -bh + 4, bw, bh);
         if (isCur) {
-          const cx = sp.x + bw * 0.45, cy = sp.y - bh * 0.45;
-          ctx.beginPath(); ctx.arc(cx, cy, 14 + pulse * 30, 0, Math.PI * 2);
+          ctx.beginPath(); ctx.arc(bw * 0.45, -bh * 0.45, 14 + pulse * 30, 0, Math.PI * 2);
           ctx.strokeStyle = `rgba(245, 158, 11, ${(1 - pulse) * 0.9})`;
           ctx.lineWidth = 2.6; ctx.stroke();
         }
+        ctx.restore();
       }
       ctx.restore();
     }

@@ -100,6 +100,7 @@
       ctm: [1, 0, 0, 1, 0, 0],
       strokeRgb: [0, 0, 0],
       fillRgb: [0, 0, 0],
+      strokeCs: 'G', fillCs: 'G',   // colour-space kind: G gray, RGB, CMYK, T tint (Separation/DeviceN), P pattern
       lineWidth: 1.0,
       fontKey: '',
       fontSize: 10,
@@ -112,6 +113,7 @@
       ctm: s.ctm.slice(),
       strokeRgb: s.strokeRgb.slice(),
       fillRgb: s.fillRgb.slice(),
+      strokeCs: s.strokeCs, fillCs: s.fillCs,
       lineWidth: s.lineWidth,
       fontKey: s.fontKey,
       fontSize: s.fontSize,
@@ -215,6 +217,37 @@
       const xobjs = doc.resolve(res.XObject) || {};
       const fontDict = doc.resolve(res.Font) || {};
       const fontDecoders = await buildFontDecoders(doc, fontDict);
+      const csDict = doc.resolve(res.ColorSpace) || {};
+      // Kind of a colour space named by cs / CS (device names, or an entry of /ColorSpace)
+      const csKind = (nameTok) => {
+        const nm = String(nameTok || '');
+        if (nm === '/DeviceGray' || nm === '/CalGray' || nm === '/G') return 'G';
+        if (nm === '/DeviceRGB' || nm === '/CalRGB' || nm === '/RGB' || nm === '/Lab') return 'RGB';
+        if (nm === '/DeviceCMYK' || nm === '/CMYK') return 'CMYK';
+        if (nm === '/Pattern') return 'P';
+        let cs = doc.resolve(csDict[nm.replace(/^\//, '')]);
+        if (typeof cs === 'string') return csKind(cs);
+        if (!Array.isArray(cs) || !cs.length) return 'G';
+        const fam = String(cs[0]);
+        if (fam === '/ICCBased') {
+          const st = doc.resolve(cs[1]);
+          const n = Number(st && (st.N || (st.dict && st.dict.N)));
+          return n === 4 ? 'CMYK' : (n === 1 ? 'G' : 'RGB');
+        }
+        if (fam === '/Separation' || fam === '/DeviceN') return 'T';
+        if (fam === '/Pattern') return 'P';
+        if (fam === '/Indexed') return 'G';
+        return csKind(fam);
+      };
+      // sc / scn values -> RGB by kind (a pattern name keeps the previous colour)
+      const csColour = (kind, nums, prev) => {
+        if (kind === 'P' || !nums.length) return prev;
+        if (kind === 'CMYK' && nums.length >= 4) { const [c, m, y, k] = nums.slice(-4); return [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)]; }
+        if (kind === 'RGB' && nums.length >= 3) return nums.slice(-3);
+        if (kind === 'T') { const t = Math.max(0, Math.min(1, nums[nums.length - 1])); return [1 - t, 1 - t, 1 - t]; }
+        const g = nums[nums.length - 1];
+        return [g, g, g];
+      };
       const fontMetaMap = new Map();
       const customIndicRe = /kruti|devlys|chanakya|mangal|kokila|aparajita|utsaah|nirmala|devanagari|hindi|shree|walkman|kundli|aps-dv|lohit|gargi|samyak|chandas|sakal|marathi|gujarati|bengali|tamil|telugu|kannada|malayalam|gurmukhi|punjabi|urdu|arabic|wingding|webding|marlett/i;
       const stdLatinCadRe = /(?:^|[+/\s_-])(arial|helvetica|times|courier|calibri|cambria|segoe|tahoma|verdana|georgia|trebuchet|garamond|roboto|inter|opensans|lato|consolas|technic|simplex|roman|iso|txt|swis|swiss|goth|monotxt|complex|blueprint|autocad|cad|sans|serif|mono)/i;
@@ -316,6 +349,18 @@
           case 'rg': if (args.length >= 3) gs.fillRgb = args.slice(-3).map(Number); break;
           case 'G': if (args.length >= 1) { const g = Number(args[args.length - 1]); gs.strokeRgb = [g, g, g]; } break;
           case 'g': if (args.length >= 1) { const g = Number(args[args.length - 1]); gs.fillRgb = [g, g, g]; } break;
+          case 'CS': gs.strokeCs = csKind(args[args.length - 1]); gs.strokeRgb = [0, 0, 0]; break;
+          case 'cs': gs.fillCs = csKind(args[args.length - 1]); gs.fillRgb = [0, 0, 0]; break;
+          case 'SC': case 'SCN': {
+            const nums = args.map(Number).filter((n) => Number.isFinite(n));
+            gs.strokeRgb = csColour(gs.strokeCs, nums, gs.strokeRgb);
+            break;
+          }
+          case 'sc': case 'scn': {
+            const nums = args.map(Number).filter((n) => Number.isFinite(n));
+            gs.fillRgb = csColour(gs.fillCs, nums, gs.fillRgb);
+            break;
+          }
           case 'K': if (args.length >= 4) { const [c, m, y, k] = args.slice(-4).map(Number); gs.strokeRgb = [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)]; } break;
           case 'k': if (args.length >= 4) { const [c, m, y, k] = args.slice(-4).map(Number); gs.fillRgb = [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)]; } break;
           case 'BDC': {

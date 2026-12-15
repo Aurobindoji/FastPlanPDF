@@ -124,6 +124,50 @@ function buildSyntheticPdf({ width = 1000, height = 800, rotate = 0, stream = ''
     console.log(`  [PASS] Local Benchmark PDF: ${bVp.lines.length} lines, ${bVp.fills.length} fills, ${bVp.texts.length} texts in ${bVp.parseMs} ms`);
   }
 
+  // 6. ToUnicode bfrange: array form, ligature range, plain range
+  const Core = require('../src/pdf_core.js');
+  const cm = Core.parseToUnicodeCMap([
+    '1 begincodespacerange <0000> <FFFF> endcodespacerange',
+    '3 beginbfrange',
+    '<0010> <0012> [<0041> <0042> <0043>]',
+    '<0020> <0021> <00660069>',
+    '<0030> <0032> <0915>',
+    'endbfrange'
+  ].join('\n'));
+  assert.strictEqual(cm.map.get(0x10), 'A');
+  assert.strictEqual(cm.map.get(0x12), 'C');
+  assert.strictEqual(cm.map.get(0x20), 'fi', 'ligature range keeps its first letter');
+  assert.strictEqual(cm.map.get(0x21), 'fj');
+  assert.strictEqual(cm.map.get(0x32), 'ग');
+  assert.ok(!cm.map.has(0x41), 'array contents are not read as another range');
+  console.log('  [PASS] ToUnicode bfrange (array / ligature / range)');
+
+  // 7. A page tree that points back at itself must not hang or overflow
+  const loopPdf = [
+    '%PDF-1.4',
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+    '2 0 obj << /Type /Pages /Kids [2 0 R 3 0 R] /Count 1 >> endobj',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj',
+    'trailer << /Root 1 0 R >>',
+    '%%EOF'
+  ].join('\n');
+  const loopDoc = await Core.loadPdfDocument(new Uint8Array(Buffer.from(loopPdf, 'latin1')));
+  assert.strictEqual(loopDoc.pages.length, 1, 'cyclic /Kids: the page is found once');
+  console.log('  [PASS] Cyclic page tree guard');
+
+  // 8. Colour set through cs / sc / scn (device colour spaces)
+  const csBytes = buildSyntheticPdf({ stream: [
+    '2 w /DeviceRGB CS 0 0 1 SC 10 10 m 200 10 l S',
+    '/DeviceCMYK cs 0 1 1 0 scn 10 20 m 60 20 l 60 60 l h f',
+    '/DeviceGray CS 0.5 SC 10 80 m 200 80 l S'
+  ].join('\n') });
+  const csInfo = await VectorEngine.inspectPdfBytes(csBytes);
+  const csVp = await VectorEngine.buildVectorPage(csInfo.doc, 0);
+  const cols = new Set(csVp.lines.map((l) => l.rgbHex).concat(csVp.fills.map((f) => f.rgbHex)));
+  assert.ok(cols.has('#0000ff'), `blue stroke via /DeviceRGB CS + SC, got ${[...cols]}`);
+  assert.ok(cols.has('#ff0000'), `red fill via /DeviceCMYK cs + scn, got ${[...cols]}`);
+  console.log('  [PASS] cs / sc / scn colours');
+
   // 5. Verify offline pdf.js vendor files when staged
   const vDir = path.join(__dirname, '..', 'src', 'vendor');
   if (fs.existsSync(vDir)) {

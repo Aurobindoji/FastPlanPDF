@@ -594,9 +594,14 @@
       if (entry.val && entry.val.Type === '/Catalog') catalog = entry.val;
     });
     const pages = [];
-    function walkPages(nodeRef, inherited) {
+    // A broken or hostile page tree can point back at itself: visit each node once, limit depth
+    const seenNodes = new Set();
+    function walkPages(nodeRef, inherited, depth = 0) {
+      if (depth > 64 || pages.length > 100000) return;
       const node = resolve(nodeRef);
       if (!node || typeof node !== 'object') return;
+      if (seenNodes.has(node)) return;
+      seenNodes.add(node);
       const nextInh = {
         MediaBox: resolve(node.MediaBox) || inherited.MediaBox,
         CropBox: resolve(node.CropBox) || inherited.CropBox,
@@ -605,7 +610,7 @@
       };
       if (node.Type === '/Pages' && Array.isArray(resolve(node.Kids))) {
         const kids = resolve(node.Kids);
-        for (let i = 0; i < kids.length; i++) walkPages(kids[i], nextInh);
+        for (let i = 0; i < kids.length; i++) walkPages(kids[i], nextInh, depth + 1);
       } else if (node.Type === '/Page') {
         pages.push({
           index: pages.length,
@@ -683,29 +688,31 @@
       }
     }
 
-    // beginbfrange ... endbfrange
+    // beginbfrange ... endbfrange, read as tokens: <lo> <hi> <dst>  or  <lo> <hi> [<d1> <d2> ...]
+    // (a regex for the range form also matched three hex strings inside an array)
     const bfRangeRe = /beginbfrange([\s\S]*?)endbfrange/g;
     while ((m = bfRangeRe.exec(cmapText)) !== null) {
-      const body = m[1];
-      // Array form: <start> <end> [<u1> <u2> ...]
-      const arrRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[([^\]]+)\]/g;
-      let am;
-      while ((am = arrRe.exec(body)) !== null) {
-        const s = parseInt(am[1], 16), e = parseInt(am[2], 16);
-        const targets = am[3].match(/<([0-9A-Fa-f]+)>/g) || [];
-        for (let k = 0; k <= e - s && k < targets.length; k++) {
-          map.set(s + k, hexToUnicode(targets[k].slice(1, -1)));
-        }
-      }
-      // Range form: <start> <end> <destStart>
-      const rngRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g;
-      let rm;
-      while ((rm = rngRe.exec(body)) !== null) {
-        const s = parseInt(rm[1], 16), e = parseInt(rm[2], 16);
-        const base = parseInt(rm[3], 16);
-        const limit = Math.min(e - s, 512);
-        for (let k = 0; k <= limit; k++) {
-          map.set(s + k, String.fromCharCode(base + k));
+      const toks = m[1].match(/<[0-9A-Fa-f]*>|\[|\]/g) || [];
+      let i = 0;
+      while (i + 2 < toks.length) {
+        const lo = toks[i], hi = toks[i + 1];
+        if (lo[0] !== '<' || hi[0] !== '<') { i++; continue; }
+        const s0 = parseInt(lo.slice(1, -1) || '0', 16), e0 = parseInt(hi.slice(1, -1) || '0', 16);
+        const span = Math.max(0, Math.min(e0 - s0, 65535));
+        if (toks[i + 2] === '[') {
+          let j = i + 3, k = 0;
+          for (; j < toks.length && toks[j] !== ']'; j++, k++) {
+            if (k <= span && toks[j][0] === '<') map.set(s0 + k, hexToUnicode(toks[j].slice(1, -1)));
+          }
+          i = j + 1;
+        } else {
+          const dst = hexToUnicode(toks[i + 2].slice(1, -1));
+          if (dst) {
+            // The LAST UTF-16 unit counts up (a ligature or surrogate pair keeps its first units)
+            const head = dst.slice(0, -1), last = dst.charCodeAt(dst.length - 1);
+            for (let k = 0; k <= span; k++) map.set(s0 + k, head + String.fromCharCode(last + k));
+          }
+          i += 3;
         }
       }
     }
