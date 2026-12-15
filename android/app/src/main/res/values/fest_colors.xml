@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- backgrounds of the festival launcher icons -->
+<resources>
+    <color name="fest_bg_diwali">#4A1D0A</color>
+    <color name="fest_bg_holi">#FDF2F8</color>
+    <color name="fest_bg_eid">#0F3D3A</color>
+    <color name="fest_bg_christmas">#14532D</color>
+    <color name="fest_bg_newyear">#1E1B4B</color>
+</resources>
