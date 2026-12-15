@@ -29,6 +29,7 @@
     activePanel: 'thumbs', // 'thumbs' | 'layers' | 'bookmarks' | 'attach' | 'info' | 'annotate' | 'sign' | 'settings'
     showMinimap: (typeof window !== 'undefined' ? window.innerWidth >= 680 : true),
     measureActive: false,
+    textTool: false,
     pageLocked: false,
     rafId: 0,
     hdTimer: 0,
@@ -44,6 +45,7 @@
 
   let viewW = 900, viewH = 600, dpr = 1;
   let dragging = false, dragStart = null, dragViewStart = null;
+  let clickStart = null;   // mouse-down point of a possible plain click (links)
   let mmDragging = false;
   let sbDragging = false, sbDragPageIdx = 0, sbDragTimer = 0;
   let thumbScrollTimer = 0, suppressThumbScrollUntil = 0;
@@ -663,18 +665,20 @@
     if (!tab.nb) clearNeighbors(tab);
     if (!tab.nbLoading) tab.nbLoading = new Set();
     tab.nbLoading.add(idx);
-    const gen = tab.nbGen, mode = tab.mode;
+    const gen = tab.nbGen, mode = tab.mode, perPage = autoPerPage(tab);
     const e = { idx, pageW: 0, pageH: 0, vecPage: null, rasPage: null, cache: null, cacheScale: 0, theme: null, hidden: null };
     try {
-      if (mode === 'vector' && tab.vecDoc && VectorEngine) {
-        const vp = await VectorEngine.buildVectorPage(tab.vecDoc, idx);
-        if (vp && vp.ok) {
+      let vp = null;
+      if ((mode === 'vector' || perPage) && tab.vecDoc && VectorEngine) {
+        vp = await VectorEngine.buildVectorPage(tab.vecDoc, idx);
+        if (vp && vp.ok && (!perPage || isVectorPage(vp))) {
           e.vecPage = vp; e.pageW = vp.pageW; e.pageH = vp.pageH;
           e.hidden = new Set();
           (vp.layers || []).forEach((ly) => { if (!ly.visible) e.hidden.add(ly.name); });
         }
-      } else if (RasterEngine) {
-        if (!tab.rasDoc) { try { tab.rasDoc = await RasterEngine.openDocument(tab.bytes); } catch (_) {} }
+      }
+      if (!e.vecPage && (mode === 'raster' || perPage) && RasterEngine) {
+        if (!tab.rasDoc) await ensureRasDoc(tab);
         if (tab.rasDoc && idx < (tab.rasDoc.numPages || 0)) {
           const rp = await RasterEngine.renderBasePage(tab.rasDoc, idx);
           if (rp) { e.rasPage = rp; e.pageW = rp.pageW; e.pageH = rp.pageH; }
@@ -682,7 +686,7 @@
       }
     } catch (_) {}
     tab.nbLoading.delete(idx);
-    if (tab.nbGen !== gen || tab.mode !== mode || !state.tabs.includes(tab)) { freeNeighbor(e); return; }
+    if (tab.nbGen !== gen || (!perPage && tab.mode !== mode) || perPage !== autoPerPage(tab) || !state.tabs.includes(tab)) { freeNeighbor(e); return; }
     if (e.vecPage || e.rasPage) tab.nb.set(idx, e);
     else tab.nbFailed.add(idx);
   }
@@ -725,6 +729,11 @@
     }
   }
 
+  // A vector document picks the engine page by page (scanned pages in a CAD set are raster),
+  // until the user chooses a mode with the toolbar buttons
+  function autoPerPage(tab) { return Boolean(tab && !tab.userMode && tab.docMode === 'vector'); }
+  function isVectorPage(vp) { return Boolean(vp && vp.ok && vp.isRichVector && vp.imageCount === 0); }
+
   // Make a loaded neighbour the active page without moving anything on screen
   function activatePage(tab, L) {
     const e = tab.nb && tab.nb.get(L.idx);
@@ -741,6 +750,7 @@
     tab.nb.delete(L.idx);
     tab.vecPage = e.vecPage;
     tab.rasPage = e.rasPage;
+    if (autoPerPage(tab)) tab.mode = e.vecPage ? 'vector' : 'raster';
     tab.hiddenLayers = e.hidden || new Set();
     const cacheOk = Boolean(e.cache && e.theme === state.paperTheme);
     tab._vecCache = cacheOk ? e.cache : null;
@@ -820,6 +830,232 @@
   }
 
   // --- Main 60-120 FPS Renderer ---
+  // --- Text selection (letter by letter) and web links on the active page ---
+  const selMeasureCtx = document.createElement('canvas').getContext('2d');
+  const selGraphemer = (root.Intl && Intl.Segmenter) ? new Intl.Segmenter('hi', { granularity: 'grapheme' }) : null;
+  let tsel = null;            // { tabId, pageIndex, a, b } letter indices, a <= b
+  let tselDrag = null;        // { anchor } while the mouse button is held in the text tool
+  let linkPending = '';
+
+  function pageTextPool(tab) {
+    if (!tab) return [];
+    if (tab.mode === 'vector' && tab.vecPage && tab.vecPage.texts) return tab.vecPage.texts;
+    return (tab.rasPage && tab.rasPage.texts) || (tab.vecPage && tab.vecPage.texts) || [];
+  }
+
+  function itemLetters(t) {
+    if (t._letters) return t._letters;
+    const str = String(t.text || '');
+    const idx = [0];
+    if (selGraphemer) { for (const g of selGraphemer.segment(str)) if (g.index > 0) idx.push(g.index); }
+    else for (let i = 1; i < str.length; i++) idx.push(i);
+    idx.push(str.length);
+    const fSize = t.fontSize || 1;
+    const off = new Array(idx.length).fill(0);
+    if (t.fontFamily !== undefined) {
+      const up = fSize < 12 ? (12 / Math.max(0.15, fSize)) : 1;
+      const fam = VECTOR_FONT_STACKS[t.fontFamily] || VECTOR_FONT_STACKS.sans;
+      selMeasureCtx.font = `${t.fontItalic ? 'italic ' : ''}${t.fontWeight || '400'} ${(fSize * up).toFixed(2)}px ${fam}`;
+      const sxr = (t.scaleXRatio && Math.abs(t.scaleXRatio - 1) > 0.03) ? t.scaleXRatio : 1;
+      for (let k = 1; k < idx.length; k++) off[k] = selMeasureCtx.measureText(str.slice(0, idx[k])).width * sxr / up;
+    } else {
+      selMeasureCtx.font = `${(fSize * 4).toFixed(1)}px sans-serif`;
+      for (let k = 1; k < idx.length; k++) off[k] = selMeasureCtx.measureText(str.slice(0, idx[k])).width / 4;
+      const total = off[off.length - 1] || 1, w = t.w > 0 ? t.w : total;
+      for (let k = 1; k < off.length; k++) off[k] *= w / total;
+    }
+    t._letters = { idx, off };
+    return t._letters;
+  }
+
+  /** Reading-order letters: lines (same baseline + angle), items left to right, letters. */
+  function pageLetters(tab) {
+    const pool = pageTextPool(tab);
+    if (tab._tl && tab._tl.pool === pool) return tab._tl;
+    const items = pool.filter((t) => t && !t.hidden && t.text);
+    const geo = items.map((t) => {
+      const a = t.angleRad || 0, ca = Math.cos(a), sa = Math.sin(a);
+      return { t, a, ca, sa, fs: t.fontSize || 10, u: t.x * ca + t.y * sa, n: -t.x * sa + t.y * ca };
+    });
+    geo.sort((m, q) => (Math.abs(m.a - q.a) > 0.06 ? m.a - q.a : (Math.abs(m.n - q.n) > Math.min(m.fs, q.fs) * 0.5 ? m.n - q.n : m.u - q.u)));
+    const lines = [];
+    for (const g of geo) {
+      const L = lines[lines.length - 1];
+      if (L && Math.abs(L.a - g.a) <= 0.06 && Math.abs(L.n - g.n) <= Math.min(L.fs, g.fs) * 0.5) L.items.push(g);
+      else lines.push({ a: g.a, ca: g.ca, sa: g.sa, n: g.n, fs: g.fs, items: [g] });
+    }
+    const units = [];
+    lines.forEach((L, li) => {
+      L.items.sort((m, q) => m.u - q.u);
+      L.fs = Math.max(...L.items.map((g) => g.fs));
+      let lastEnd = null;
+      for (const g of L.items) {
+        const { idx, off } = itemLetters(g.t);
+        const sep = lastEnd === null ? (li > 0 ? '\n' : '') : (g.u - lastEnd > g.fs * 0.2 ? ' ' : '');
+        for (let k = 0; k + 1 < idx.length; k++) {
+          units.push({ li, u0: g.u + off[k], u1: g.u + off[k + 1], ch: g.t.text.slice(idx[k], idx[k + 1]), pre: k === 0 ? sep : '' });
+        }
+        lastEnd = g.u + off[off.length - 1];
+      }
+      L.first = units.findIndex((x) => x.li === li);
+      L.last = units.length - 1;
+    });
+    tab._tl = { pool, lines, units };
+    return tab._tl;
+  }
+
+  function letterAt(tl, px, py) {
+    if (!tl.units.length) return -1;
+    let best = null, bestD = Infinity;
+    for (const L of tl.lines) {
+      if (L.first < 0) continue;
+      const n = -px * L.sa + py * L.ca;
+      const d = n < L.n - L.fs ? (L.n - L.fs - n) : (n > L.n + L.fs * 0.3 ? n - L.n - L.fs * 0.3 : 0);
+      const u = px * L.ca + py * L.sa;
+      const lu0 = tl.units[L.first].u0, lu1 = tl.units[L.last].u1;
+      const du = u < lu0 ? lu0 - u : (u > lu1 ? u - lu1 : 0);
+      const score = d * 3 + du;
+      if (score < bestD) { bestD = score; best = { L, u, score }; }
+    }
+    if (!best) return -1;
+    let k = best.L.first;
+    for (let i = best.L.first; i <= best.L.last; i++) {
+      const un = tl.units[i];
+      if (best.u >= un.u0) k = i;
+      if (best.u < (un.u0 + un.u1) * 0.5) { k = i; break; }
+    }
+    return k;
+  }
+
+  const WORD_STOP = /[\s,.;:!?()[\]{}"'“”‘’|/\\<>=+*&^%$#@~`।]/;
+  function wordAround(tl, k) {
+    let a = k, b = k;
+    if (WORD_STOP.test(tl.units[k].ch)) return [k, k];
+    while (a > 0 && !tl.units[a].pre && tl.units[a - 1].li === tl.units[k].li && !WORD_STOP.test(tl.units[a - 1].ch)) a--;
+    while (b + 1 < tl.units.length && !tl.units[b + 1].pre && tl.units[b + 1].li === tl.units[k].li && !WORD_STOP.test(tl.units[b + 1].ch)) b++;
+    return [a, b];
+  }
+
+  function rawPointAt(tab, sx, sy) {
+    const w = screenToWorld(sx, sy, tab);
+    const d = pageDims(tab);
+    if (w.x < -20 || w.y < -20 || w.x > d.w + 20 || w.y > d.h + 20) return null;
+    return rotToRaw(w.x, w.y, tab);
+  }
+
+  function selValid(tab) {
+    return Boolean(tsel && tab && tsel.tabId === tab.id && tsel.pageIndex === tab.pageIndex);
+  }
+
+  function selText() {
+    const tab = activeTab();
+    if (!selValid(tab)) return '';
+    const tl = pageLetters(tab);
+    let out = '';
+    for (let k = tsel.a; k <= tsel.b && k < tl.units.length; k++) out += (k > tsel.a ? tl.units[k].pre : '') + tl.units[k].ch;
+    return out.trim();
+  }
+
+  function setTextSelection(tab, a, b) {
+    tsel = { tabId: tab.id, pageIndex: tab.pageIndex, a: Math.min(a, b), b: Math.max(a, b) };
+    const en = state.lang === 'en';
+    $('selCopy').textContent = en ? '📋 Copy' : '📋 कॉपी';
+    $('selAll').textContent = en ? 'Select page' : 'पूरा पेज';
+    $('selBar').classList.remove('hidden');
+    scheduleRender();
+  }
+
+  function clearTextSelection() {
+    if (!tsel) return;
+    tsel = null;
+    $('selBar').classList.add('hidden');
+    scheduleRender();
+  }
+
+  function copySelection() {
+    const tx = selText();
+    if (!tx) return false;
+    const done = () => showToast(state.lang === 'en' ? 'Text copied' : 'टेक्स्ट कॉपी हो गया', 1400);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(tx).then(done, () => fallbackCopy(tx, done));
+    else fallbackCopy(tx, done);
+    return true;
+  }
+
+  function fallbackCopy(tx, done) {
+    const ta = document.createElement('textarea');
+    ta.value = tx; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch (_) {}
+    ta.remove();
+  }
+
+  function selectWholePage(tab) {
+    const tl = pageLetters(tab);
+    if (tl.units.length) setTextSelection(tab, 0, tl.units.length - 1);
+    else showToast(state.lang === 'en' ? 'No text on this page' : 'इस पेज में टेक्स्ट नहीं है', 1800);
+  }
+
+  function drawTextSelection(tab) {
+    if (!selValid(tab)) { if (tsel && tab && tsel.tabId === tab.id) clearTextSelection(); return; }
+    const tl = pageLetters(tab);
+    if (!tl.units.length || tsel.b >= tl.units.length) { clearTextSelection(); return; }
+    const v = tab.view;
+    ctx.save();
+    ctx.translate(v.x, v.y);
+    applyRotCanvas(ctx, tab, v.zoom);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
+    let k = tsel.a;
+    while (k <= tsel.b) {
+      const L = tl.lines[tl.units[k].li];
+      let e = k;
+      while (e + 1 <= tsel.b && tl.units[e + 1].li === tl.units[k].li) e++;
+      const u0 = tl.units[k].u0, u1 = tl.units[e].u1;
+      const P = (u, w) => ({ x: u * L.ca - (L.n + w) * L.sa, y: u * L.sa + (L.n + w) * L.ca });
+      const c = [P(u0, -L.fs * 0.95), P(u1, -L.fs * 0.95), P(u1, L.fs * 0.25), P(u0, L.fs * 0.25)];
+      ctx.beginPath(); ctx.moveTo(c[0].x, c[0].y);
+      for (let i = 1; i < 4; i++) ctx.lineTo(c[i].x, c[i].y);
+      ctx.closePath(); ctx.fill();
+      k = e + 1;
+    }
+    ctx.restore();
+  }
+
+  function linkAt(tab, sx, sy) {
+    const pt = rawPointAt(tab, sx, sy);
+    if (!pt) return '';
+    const page = tab.mode === 'vector' ? (tab.vecPage || tab.rasPage) : (tab.rasPage || tab.vecPage);
+    const links = (page && page.links) || (tab.vecPage && tab.vecPage.links) || [];
+    const pad = 3 / Math.max(MIN_ZOOM, tab.view.zoom || 1);
+    const l = links.find((k) => pt.x >= k.x0 - pad && pt.x <= k.x1 + pad && pt.y >= k.y0 - pad && pt.y <= k.y1 + pad);
+    return l ? l.uri : '';
+  }
+
+  function openLinkDialog(uri) {
+    linkPending = uri;
+    const en = state.lang === 'en';
+    $('linkTitle').textContent = en ? 'Open this link?' : 'यह लिंक खोलें?';
+    $('linkUrl').textContent = uri;
+    $('linkNote').textContent = en ? 'It opens in your web browser. Open only links you trust.' : 'यह आपके वेब ब्राउज़र में खुलेगा। सिर्फ़ भरोसेमंद लिंक खोलें।';
+    $('linkOpen').textContent = en ? 'Open' : 'खोलें';
+    $('linkCopy').textContent = en ? 'Copy' : 'कॉपी';
+    $('linkCancel').textContent = en ? 'Cancel' : 'रद्द करें';
+    $('linkDlg').classList.remove('hidden');
+  }
+
+  async function openLinkPending() {
+    const uri = linkPending;
+    $('linkDlg').classList.add('hidden');
+    linkPending = '';
+    if (!/^(https?:\/\/|mailto:)/i.test(uri)) return;
+    const invoke = getTauriInvoke();
+    try {
+      if (invoke) await invoke('open_web_link', { url: uri });
+      else root.open(uri, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      showToast(`${state.lang === 'en' ? 'Could not open the link: ' : 'लिंक नहीं खुला: '}${err && err.message ? err.message : err}`);
+    }
+  }
+
   function renderNow() {
     const tab = activeTab();
     const isCadDark = state.paperTheme === 'cad-dark';
@@ -1058,6 +1294,8 @@
       ctx.restore();
     }
 
+    drawTextSelection(tab);
+
     // --- 2-Point Distance Measure ---
     if (state.measureActive && tab.measurePts && tab.measurePts.length) {
       const pA = worldToScreen(tab.measurePts[0].x, tab.measurePts[0].y, tab);
@@ -1249,7 +1487,8 @@
     $('pageInput').value = pIdx + 1;
 
     let vecOk = false;
-    const needVector = Boolean(autoPickMode || tab.mode === 'vector');
+    const perPage = autoPerPage(tab);
+    const needVector = Boolean(autoPickMode || perPage || tab.mode === 'vector');
     if (needVector && tab.vecDoc && VectorEngine) {
       const vp = await VectorEngine.buildVectorPage(tab.vecDoc, pIdx);
       if (tab._loadSeq !== mySeq) return;
@@ -1261,15 +1500,16 @@
       }
     }
 
-    if (autoPickMode) {
+    if (autoPickMode || perPage) {
       const vp = tab.vecPage;
-      const preferVector = Boolean(vecOk && vp && vp.isRichVector && vp.imageCount === 0);
+      const preferVector = Boolean(vecOk && isVectorPage(vp));
       tab.mode = preferVector ? 'vector' : 'raster';
+      if (autoPickMode) tab.docMode = tab.mode;
     }
 
     if (tab.mode === 'raster' && RasterEngine) {
       if (!tab.rasDoc) {
-        try { tab.rasDoc = await RasterEngine.openDocument(tab.bytes); } catch (_) {}
+        await ensureRasDoc(tab);
         if (tab._loadSeq !== mySeq) return;
       }
       if (tab.rasDoc) {
@@ -1316,7 +1556,9 @@
 
   async function switchMode(newMode) {
     const tab = activeTab();
-    if (!tab || tab.mode === newMode) return;
+    if (!tab) return;
+    tab.userMode = newMode;   // the user's choice now holds for every page
+    if (tab.mode === newMode) return;
     const pIdx = tab.pageIndex || 0;
     const mySeq = (tab._loadSeq || 0) + 1;
     tab._loadSeq = mySeq;
@@ -1336,7 +1578,7 @@
     if (newMode === 'raster' && (!tab.rasPage || tab.rasPage.pageIndex !== pIdx) && RasterEngine) {
       setBusy(true, `HD Raster (पेज ${pIdx + 1}) रेंडर हो रहा है…`);
       if (!tab.rasDoc) {
-        try { tab.rasDoc = await RasterEngine.openDocument(tab.bytes); } catch (_) {}
+        await ensureRasDoc(tab);
         if (tab._loadSeq !== mySeq) return;
       }
       if (tab.rasDoc) {
@@ -1671,10 +1913,41 @@
     });
   }
 
+  // Open the pdf.js document once per tab (parallel callers share it); a tab closed meanwhile frees it
+  async function ensureRasDoc(tab) {
+    if (tab.rasDoc || !RasterEngine) return tab.rasDoc;
+    if (!tab._rasOpening) {
+      tab._rasOpening = RasterEngine.openDocument(tab.bytes).catch(() => null).then((doc) => {
+        tab._rasOpening = null;
+        if (doc && !state.tabs.includes(tab)) { try { doc.destroy(); } catch (_) {} return null; }
+        if (doc && !tab.rasDoc) tab.rasDoc = doc;
+        return tab.rasDoc;
+      });
+    }
+    return tab._rasOpening;
+  }
+
+  // Free a closed tab: page bitmaps, neighbours and the pdf.js document (worker memory)
+  function releaseTab(tab) {
+    if (!tab) return;
+    try { clearNeighbors(tab); } catch (_) {}
+    const rp = tab.rasPage;
+    if (rp) {
+      try { if (rp._activeRenderTask) rp._activeRenderTask.cancel(); } catch (_) {}
+      try { rp.page.cleanup(); } catch (_) {}
+    }
+    tab.rasPage = null; tab.vecPage = null; tab._vecCache = null; tab._mmCache = null;
+    const ras = tab.rasDoc;
+    tab.rasDoc = null;
+    if (ras) { try { ras.destroy(); } catch (_) {} }
+  }
+
   function closeTab(id) {
     const idx = state.tabs.findIndex((t) => t.id === id);
     if (idx < 0) return;
+    const closed = state.tabs[idx];
     state.tabs.splice(idx, 1);
+    releaseTab(closed);
     if (state.activeTabId === id) state.activeTabId = state.tabs.length ? state.tabs[Math.max(0, idx - 1)].id : null;
     if (!state.activeTabId) { $('emptyDrop').classList.remove('hidden'); $('minimapBox').classList.add('hidden'); $('stageScrollbar').classList.add('hidden'); }
     renderTabs(); renderSidebar(); updateToolbarState(); scheduleRender(); ensurePulseLoop();
@@ -1726,7 +1999,8 @@
     $('btnModeRaster').classList.toggle('active', Boolean(tab && tab.mode === 'raster'));
     $('btnMinimap').classList.toggle('active', state.showMinimap);
     $('btnMeasure').classList.toggle('active', state.measureActive);
-    $('btnPanTool').classList.toggle('active', !state.measureActive && !state.pageLocked);
+    $('btnPanTool').classList.toggle('active', !state.measureActive && !state.pageLocked && !state.textTool);
+    $('btnTextTool').classList.toggle('active', state.textTool);
     const lockBtn = $('btnLockPage');
     if (lockBtn) {
       lockBtn.classList.toggle('locked', state.pageLocked);
@@ -2000,7 +2274,7 @@
     });
     $('btnRotCW').addEventListener('click', () => { const t = activeTab(); if (!t) return; t.userRot = ((t.userRot || 0) + 90) % 360; t._mmCache = null; fitPage(t); });
     $('btnRotCCW').addEventListener('click', () => { const t = activeTab(); if (!t) return; t.userRot = ((t.userRot || 0) + 270) % 360; t._mmCache = null; fitPage(t); });
-    $('btnPanTool').addEventListener('click', () => { state.measureActive = false; state.pageLocked = false; canvas.classList.remove('measuring'); updateToolbarState(); scheduleRender(); });
+    $('btnPanTool').addEventListener('click', () => { state.measureActive = false; state.pageLocked = false; state.textTool = false; canvas.classList.remove('measuring', 'text-tool'); updateToolbarState(); scheduleRender(); });
     $('btnLockPage').addEventListener('click', () => {
       state.pageLocked = !state.pageLocked;
       if (state.pageLocked) {
@@ -2034,6 +2308,7 @@
     // Measure
     $('btnMeasure').addEventListener('click', () => {
       state.measureActive = !state.measureActive;
+      if (state.measureActive) { state.textTool = false; canvas.classList.remove('text-tool'); }
       const t = activeTab(); if (t) t.measurePts = [];
       canvas.classList.toggle('measuring', state.measureActive);
       $('measureVal').textContent = '';
@@ -2088,6 +2363,18 @@
         }
         scheduleRender(); return;
       }
+      if (state.textTool && e.button === 0) {
+        const pt = rawPointAt(tab, sx, sy);
+        const tl = pageLetters(tab);
+        const k = pt ? letterAt(tl, pt.x, pt.y) : -1;
+        if (k < 0) { clearTextSelection(); return; }
+        if (e.detail >= 2) { const [a, b] = wordAround(tl, k); setTextSelection(tab, a, b); tselDrag = null; return; }
+        if (e.shiftKey && selValid(tab)) { setTextSelection(tab, tsel.a <= k ? tsel.a : tsel.b, k); tselDrag = { anchor: tsel.a <= k ? tsel.a : tsel.b }; return; }
+        tselDrag = { anchor: k };
+        setTextSelection(tab, k, k);
+        return;
+      }
+      if (e.button === 0) clickStart = { x: e.clientX, y: e.clientY, sx, sy };
       if ((e.button === 0 || e.button === 1) && !state.pageLocked) {
         dragging = true;
         dragStart = { x: e.clientX, y: e.clientY };
@@ -2118,6 +2405,19 @@
         }, 120);
         return;
       }
+      if (tselDrag) {
+        const rect = canvas.getBoundingClientRect();
+        const pt = rawPointAt(tab, e.clientX - rect.left, e.clientY - rect.top);
+        if (pt) {
+          const k = letterAt(pageLetters(tab), pt.x, pt.y);
+          if (k >= 0) setTextSelection(tab, tselDrag.anchor, k);
+        }
+        return;
+      }
+      if (!dragging && !state.measureActive && !state.textTool && e.target === canvas) {
+        const rect = canvas.getBoundingClientRect();
+        canvas.classList.toggle('over-link', Boolean(linkAt(tab, e.clientX - rect.left, e.clientY - rect.top)));
+      }
       if (dragging && dragStart && dragViewStart) {
         tab.view.x = dragViewStart.x + (e.clientX - dragStart.x);
         tab.view.y = dragViewStart.y + (e.clientY - dragStart.y);
@@ -2137,7 +2437,17 @@
       }
     });
 
-    root.addEventListener('mouseup', () => {
+    root.addEventListener('mouseup', (e) => {
+      if (tselDrag) { tselDrag = null; return; }
+      // A plain click (no drag) on a web link asks before opening it in the browser
+      const cs = clickStart;
+      clickStart = null;
+      if (cs && e && e.button === 0 && Math.hypot(e.clientX - cs.x, e.clientY - cs.y) < 4) {
+        const t = activeTab();
+        const uri = t ? linkAt(t, cs.sx, cs.sy) : '';
+        if (uri) openLinkDialog(uri);
+        else if (tsel) clearTextSelection();
+      }
       if (sbDragging) {
         sbDragging = false;
         clearTimeout(sbDragTimer);
@@ -2151,7 +2461,28 @@
       if (dragging) { dragging = false; canvas.classList.remove('dragging'); scheduleRender(); scheduleHdPatch(); }
       if (mmDragging) { mmDragging = false; scheduleHdPatch(); }
     });
-    canvas.addEventListener('dblclick', () => { if (!state.measureActive) fitPage(activeTab()); });
+    canvas.addEventListener('dblclick', () => { if (!state.measureActive && !state.textTool) fitPage(activeTab()); });
+
+    // Text tool (T): drag over text to select it letter by letter; double-click selects a word
+    const setTextTool = (on) => {
+      state.textTool = Boolean(on);
+      if (state.textTool) { state.measureActive = false; canvas.classList.remove('measuring'); }
+      canvas.classList.toggle('text-tool', state.textTool);
+      if (!state.textTool) tselDrag = null;
+      updateToolbarState(); scheduleRender();
+    };
+    $('btnTextTool').addEventListener('click', () => setTextTool(!state.textTool));
+    $('selCopy').addEventListener('click', () => { copySelection(); clearTextSelection(); });
+    $('selAll').addEventListener('click', () => { const t = activeTab(); if (t) selectWholePage(t); });
+    $('selClose').addEventListener('click', clearTextSelection);
+    $('linkOpen').addEventListener('click', openLinkPending);
+    $('linkCopy').addEventListener('click', () => {
+      const u = linkPending;
+      $('linkDlg').classList.add('hidden');
+      if (u && navigator.clipboard) navigator.clipboard.writeText(u).then(() => showToast(state.lang === 'en' ? 'Link copied' : 'लिंक कॉपी हो गया', 1400), () => {});
+    });
+    $('linkCancel').addEventListener('click', () => { linkPending = ''; $('linkDlg').classList.add('hidden'); });
+    root.__fpSetTextTool = setTextTool;
 
     const jumpFromMinimap = (e) => {
       const tab = activeTab(); if (!tab || !tab._mmTransform) return;
@@ -2386,6 +2717,12 @@
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); triggerOpen(); return; }
       if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT')) return;
       const t = activeTab();
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selValid(t)) { e.preventDefault(); copySelection(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && t && (state.textTool || selValid(t))) { e.preventDefault(); selectWholePage(t); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Escape' && !$('linkDlg').classList.contains('hidden')) { $('linkCancel').click(); return; }
+      if (e.key === 'Escape' && tsel) { clearTextSelection(); return; }
+      if (e.key.toLowerCase() === 't' && root.__fpSetTextTool) { root.__fpSetTextTool(!state.textTool); return; }
       if (e.key === '+' || e.key === '=') zoomAt(viewW * 0.5, viewH * 0.5, 1.3);
       else if (e.key === '-') zoomAt(viewW * 0.5, viewH * 0.5, 1 / 1.3);
       else if (e.key === '0') fitPage(t);

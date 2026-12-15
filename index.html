@@ -50,6 +50,7 @@
       <div class="tb-sep"></div>
 
       <button id="btnPanTool" class="tb-btn icon-only active" title="Hand Pan Tool (Drag to Move)">✋</button>
+      <button id="btnTextTool" class="tb-btn icon-only" title="Select Text (T) — drag over text, double-click a word, Ctrl+C copy">𝐓</button>
       <button id="btnRotCCW" class="tb-btn icon-only" title="Rotate Left 90°">↺</button>
       <button id="btnRotCW" class="tb-btn icon-only" title="Rotate Right 90° (R)">↻</button>
       <button id="btnMeasure" class="tb-btn icon-only" title="2-Point Distance Measure (D)">📏</button>
@@ -189,6 +190,25 @@
   <div id="toast" class="toast"></div>
 
   <!-- App update dialog (opened from Settings → अपडेट जाँचें) -->
+  <div id="selBar" class="sel-bar hidden">
+    <button id="selCopy" class="tb-btn tb-chip" type="button">📋 Copy</button>
+    <button id="selAll" class="tb-btn tb-chip" type="button">Select page</button>
+    <button id="selClose" class="tb-btn icon-only" type="button" title="Esc">✕</button>
+  </div>
+
+  <div id="linkDlg" class="upd-dlg hidden">
+    <div class="upd-card">
+      <h3 id="linkTitle">यह लिंक खोलें?</h3>
+      <div id="linkUrl" class="link-url"></div>
+      <div id="linkNote" class="upd-body"></div>
+      <div class="upd-actions">
+        <button id="linkCancel" class="tb-btn tb-chip" type="button">रद्द करें</button>
+        <button id="linkCopy" class="tb-btn tb-chip" type="button">कॉपी</button>
+        <button id="linkOpen" class="tb-btn active" type="button">खोलें</button>
+      </div>
+    </div>
+  </div>
+
   <div id="updDlg" class="upd-dlg hidden">
     <div class="upd-card">
       <h3 id="updTitle">ऐप अपडेट</h3>

@@ -846,6 +846,8 @@
         const patch = await RasterEngine.renderHdViewportPatch(rp, rect, viewW, viewH, v.zoom, dpr);
         if (docState !== snap) return;
         if (patch && p.ras === rp) {
+          // Free the old patch bitmap at once: on phones many big canvases left for GC exhaust GPU memory
+          if (rp.hdPatch && rp.hdPatch.canvas && rp.hdPatch.canvas !== patch.canvas) { rp.hdPatch.canvas.width = 0; rp.hdPatch.canvas.height = 0; }
           rp.hdPatch = patch;
           scheduleRender();
         }
@@ -885,14 +887,20 @@
         d.mode = (vec && vec.isRichVector && vec.imageCount === 0) ? 'vector' : 'raster';
         d.modeDecided = true;
       }
-      if (d.mode === 'vector' && vec) {
+      // Mixed PDFs: in a vector document a scanned / picture page (or one without real CAD
+      // geometry) is drawn by the raster engine, otherwise it would stay blank
+      const pageIsVector = Boolean(vec && vec.isRichVector && vec.imageCount === 0);
+      if (d.mode === 'vector' && vec && pageIsVector) {
         p.vec = vec;
         setPageSize(d, i, vec.pageW, vec.pageH);
         rebuildVectorCache(p);
       } else {
         if (!d.rasDoc && RasterEngine) {
-          try { d.rasDoc = await RasterEngine.openDocument(d.bytes); } catch (_) {}
-          if (docState !== d) return;
+          let opened = null;
+          try { opened = await RasterEngine.openDocument(d.bytes); } catch (_) {}
+          if (docState !== d) { if (opened) { try { opened.destroy(); } catch (_) {} } return; }
+          if (!d.rasDoc) d.rasDoc = opened;
+          else if (opened && opened !== d.rasDoc) { try { opened.destroy(); } catch (_) {} }
         }
         if (d.rasDoc && i < (d.rasDoc.numPages || 0)) {
           const rp = await RasterEngine.renderBasePage(d.rasDoc, i);
@@ -920,8 +928,18 @@
     if (p.ras) {
       try { if (p.ras._activeRenderTask) p.ras._activeRenderTask.cancel(); } catch (_) {}
       try { p.ras.page.cleanup(); } catch (_) {}
+      if (p.ras.hdPatch && p.ras.hdPatch.canvas) { p.ras.hdPatch.canvas.width = 0; p.ras.hdPatch.canvas.height = 0; }
     }
     p.vec = null; p.ras = null; p.cache = null; p.vecTexts = null;
+  }
+
+  // Free a whole document: page bitmaps and the pdf.js document with its worker-side data
+  function releaseDoc(d) {
+    if (!d) return;
+    if (d.pages) d.pages.forEach(freePage);
+    const ras = d.rasDoc;
+    d.rasDoc = null;
+    if (ras) { try { ras.destroy(); } catch (_) {} }
   }
 
   function evictFarPages(d) {
@@ -1432,7 +1450,7 @@
         loading: false, failed: false
       }));
       layoutPages(next);
-      if (docState && docState.pages) docState.pages.forEach(freePage);
+      releaseDoc(docState);
       docState = next;
       immersive = false;
       setSearchOpen(false);
@@ -1492,7 +1510,8 @@
       canvas.style.width = viewW + 'px';
       canvas.style.height = viewH + 'px';
     }
-    if (doRender) { if (docState && docState.pages) clampView(); updateScrollbar(); scheduleRender(); }
+    // The keyboard opening / closing changes the view height: the sharp patch must cover the new area too
+    if (doRender) { if (docState && docState.pages) clampView(); updateScrollbar(); scheduleRender(); scheduleHdPatch(); }
   }
 
   function triggerOpenPdf() {
@@ -1560,7 +1579,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.19';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.20';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1650,7 +1669,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.19').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.20').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1681,7 +1700,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.19', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.20', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -2041,7 +2060,7 @@
     if (flingId) { cancelAnimationFrame(flingId); flingId = 0; }
     if (zoomAnimId) { cancelAnimationFrame(zoomAnimId); zoomAnimId = 0; }
     gestureZooming = false; flingSpeed = 0;
-    if (docState.pages) docState.pages.forEach(freePage);
+    releaseDoc(docState);
     docState = null;
     closedToHome = true;
     immersive = false;

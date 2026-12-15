@@ -118,6 +118,29 @@ fn open_releases_page() -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// A link from a PDF the user chose to open: only http(s) and mailto, one plain token
+/// (no spaces, quotes or control characters), so nothing but a URL reaches the handler.
+fn is_safe_web_link(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let scheme_ok = lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:");
+    scheme_ok
+        && url.len() <= 2048
+        && url.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '\\' && c != '^' && c != '`')
+}
+
+#[tauri::command]
+fn open_web_link(url: String) -> Result<(), String> {
+    if !is_safe_web_link(&url) {
+        return Err("unsupported link".into());
+    }
+    // rundll32 hands the URL to the default browser / mail program; no shell parses it
+    let mut cmd = std::process::Command::new("rundll32.exe");
+    cmd.args(["url.dll,FileProtocolHandler", &url]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Accepts only https://github.com/Aurobindoji/FastPlanPDF/releases/download/v1.2.3/FastPlanPDF-Setup-1.2.3.exe
 /// (no "..", no %-escapes, no query), so the page cannot point the updater at any other file.
 fn is_release_setup_url(url: &str) -> bool {
@@ -251,6 +274,7 @@ pub fn run() {
             app_version,
             is_installed_build,
             open_releases_page,
+            open_web_link,
             download_and_run_update
         ])
         .run(tauri::generate_context!())
@@ -259,7 +283,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::is_release_setup_url;
+    use super::{is_release_setup_url, is_safe_web_link};
 
     #[test]
     fn update_url_must_be_a_real_setup_asset() {
@@ -276,5 +300,16 @@ mod tests {
         ] {
             assert!(!is_release_setup_url(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn web_links_must_be_plain_http_or_mailto() {
+        assert!(is_safe_web_link("https://example.com/a?b=1&c=2"));
+        assert!(is_safe_web_link("mailto:someone@example.com"));
+        assert!(!is_safe_web_link("file:///C:/Windows/system32/calc.exe"));
+        assert!(!is_safe_web_link("javascript:alert(1)"));
+        assert!(!is_safe_web_link("https://example.com/a b"));
+        assert!(!is_safe_web_link("https://example.com/\"x"));
+        assert!(!is_safe_web_link("https://example.com/\n"));
     }
 }
