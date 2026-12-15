@@ -54,14 +54,15 @@
     <div class="m-splash-spacer"></div>
     <div class="m-splash-foot">
       <div class="m-splash-bar"><span></span></div>
-      <div class="m-splash-ver">v1.1.18</div>
+      <div class="m-splash-ver">v1.1.19</div>
     </div>
   </div>
 
   <!-- 2. Main Full-Screen 60 FPS PDF Canvas Stage -->
   <main id="mStage" class="m-stage">
     <canvas id="mCanvas"></canvas>
-    <div id="mTextHi" class="m-text-hi hidden"></div>
+    <div id="mSelA" class="m-sel-handle m-sel-a hidden"></div>
+    <div id="mSelB" class="m-sel-handle m-sel-b hidden"></div>
 
     <!-- Sleek Right-Edge Page Scrub Bar (Shown on Multi-Page PDFs) -->
     <div id="mScrollbar" class="m-scrollbar hidden">
@@ -154,7 +155,7 @@
       <button id="mBtnUpdate" class="m-update-btn" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
         <span id="mUpdateLbl">अपडेट जाँचें</span>
-        <span id="mUpdateVer" class="m-update-ver">v1.1.18</span>
+        <span id="mUpdateVer" class="m-update-ver">v1.1.19</span>
       </button>
       <div class="m-lang-row">
         <span id="mLangLabel" class="m-lang-lbl">भाषा</span>
@@ -203,16 +204,11 @@
     </div>
   </div>
 
-  <!-- Long-press on text: the picked line, ready to copy -->
-  <div id="mTextSheet" class="m-bottom-sheet hidden">
-    <div class="m-bottom-card">
-      <div id="mTextSel" class="m-text-sel"></div>
-      <div class="m-bottom-row">
-        <button id="mTextCopy" class="m-btn-primary" type="button">Copy</button>
-        <button id="mTextCopyPage" class="m-btn-ghost" type="button">पूरे पेज का text</button>
-        <button id="mTextClose" class="m-btn-ghost" type="button">बंद करें</button>
-      </div>
-    </div>
+  <!-- Text selection: Copy / whole page / close (the page stays usable: zoom and scroll keep the selection) -->
+  <div id="mSelBar" class="m-sel-bar hidden">
+    <button id="mSelCopy" class="m-btn-primary" type="button">Copy</button>
+    <button id="mSelAll" class="m-btn-ghost" type="button">पूरा पेज चुनें</button>
+    <button id="mSelClose" class="m-btn-ghost" type="button" aria-label="Close">✕</button>
   </div>
 
   <!-- Tap on a web link in the PDF: ask before opening it -->
@@ -250,7 +246,7 @@
         <span class="logo-pdf">PDF</span>
         <div>
           <h3 style="margin:0">FastPlanPDF</h3>
-          <div id="mAboutVer" class="m-about-ver">v1.1.18</div>
+          <div id="mAboutVer" class="m-about-ver">v1.1.19</div>
         </div>
       </div>
       <div id="mAboutDesc" class="m-about-desc"></div>

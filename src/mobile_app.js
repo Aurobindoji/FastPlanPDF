@@ -77,6 +77,7 @@
       textCopy: 'Copy',
       textCopied: 'Copy हो गया',
       textCopyPage: 'पूरे पेज का text',
+      selectAll: 'पूरा पेज चुनें',
       textNone: 'यहाँ कोई text नहीं मिला (यह चित्र या scan हो सकता है)',
       close: 'बंद करें',
       linkTitle: 'Link खोलें?',
@@ -126,6 +127,7 @@
       textCopy: 'Copy',
       textCopied: 'Copied',
       textCopyPage: 'Whole page text',
+      selectAll: 'Select whole page',
       textNone: 'No text here (it may be a picture or a scan)',
       close: 'Close',
       linkTitle: 'Open link?',
@@ -762,6 +764,8 @@
       }
     }
 
+    drawSelection(v);
+
     // Search Highlight & Pulsing Pinpoint Ring (Works in BOTH Vector & Raster!)
     if (docState.searchMatches && docState.searchMatches.length) {
       const pulse = (Date.now() % 1100) / 1100;
@@ -1039,7 +1043,7 @@
     });
   }
 
-  // ---- Long-press text pick + PDF web links ----
+  // ---- Text selection (word on long-press, two handles down to single letters) + PDF web links ----
   function pageHitAt(sx, sy) {
     const d = docState;
     if (!d || !d.pages) return null;
@@ -1057,99 +1061,218 @@
     return (p && ((p.vec && p.vec.texts) || (p.ras && p.ras.texts) || p.vecTexts)) || [];
   }
 
-  const textWidth = (t) => (t.w > 0 ? t.w : String(t.text || '').length * (t.fontSize || 10) * 0.55 * (t.scaleXRatio || 1));
+  const measureCtx = document.createElement('canvas').getContext('2d');
+  const graphemer = (root.Intl && Intl.Segmenter) ? new Intl.Segmenter('hi', { granularity: 'grapheme' }) : null;
 
-  /** The text line under a page point: the touched item plus its neighbours on the same baseline. */
-  function pickTextLine(p, px, py) {
-    const pool = pageTextPool(p).filter((t) => t && !t.hidden && t.text);
-    let best = null, bestScore = Infinity;
-    for (const t of pool) {
-      const fs = t.fontSize || 10, a = t.angleRad || 0;
-      const dx = px - t.x, dy = py - t.y;
-      const u = dx * Math.cos(a) + dy * Math.sin(a);
-      const w = -dx * Math.sin(a) + dy * Math.cos(a);
-      if (u < -fs * 0.4 || u > textWidth(t) + fs * 0.4 || w < -fs * 1.15 || w > fs * 0.45) continue;
-      const score = Math.abs(w + fs * 0.35) / fs;
-      if (score < bestScore) { bestScore = score; best = t; }
+  /** Letter boundaries of a text item (grapheme clusters, so Hindi conjuncts stay whole) and their
+   *  offsets along the baseline in page units, measured with the same font the page is drawn with. */
+  function itemLetters(t) {
+    if (t._letters) return t._letters;
+    const s = String(t.text || '');
+    const idx = [0];
+    if (graphemer) { for (const g of graphemer.segment(s)) if (g.index > 0) idx.push(g.index); }
+    else for (let i = 1; i < s.length; i++) idx.push(i);
+    idx.push(s.length);
+    const fSize = t.fontSize || 1;
+    const off = new Array(idx.length).fill(0);
+    if (t.fontFamily !== undefined) {          // vector text: same font as drawVectorText
+      const up = fSize < 12 ? (12 / Math.max(0.15, fSize)) : 1;
+      const fam = VECTOR_FONT_STACKS[t.fontFamily] || VECTOR_FONT_STACKS.sans;
+      measureCtx.font = `${t.fontItalic ? 'italic ' : ''}${t.fontWeight || '400'} ${(fSize * up).toFixed(2)}px ${fam}`;
+      const sxr = (t.scaleXRatio && Math.abs(t.scaleXRatio - 1) > 0.03) ? t.scaleXRatio : 1;
+      for (let k = 1; k < idx.length; k++) off[k] = measureCtx.measureText(s.slice(0, idx[k])).width * sxr / up;
+    } else {                                    // pdf.js text: shares scaled to the item's real width
+      measureCtx.font = `${(fSize * 4).toFixed(1)}px sans-serif`;
+      for (let k = 1; k < idx.length; k++) off[k] = measureCtx.measureText(s.slice(0, idx[k])).width / 4;
+      const total = off[off.length - 1] || 1, w = t.w > 0 ? t.w : total;
+      for (let k = 1; k < off.length; k++) off[k] *= w / total;
     }
-    if (!best) return null;
-    const fs = best.fontSize || 10, a = best.angleRad || 0, ca = Math.cos(a), sa = Math.sin(a);
-    const same = [];
-    for (const t of pool) {
-      if (Math.abs((t.angleRad || 0) - a) > 0.06) continue;
-      const dx = t.x - best.x, dy = t.y - best.y;
-      const u = dx * ca + dy * sa, w = -dx * sa + dy * ca;
-      if (Math.abs(w) <= fs * 0.5) same.push({ t, u0: u, u1: u + textWidth(t) });
-    }
-    same.sort((m, n) => m.u0 - n.u0);
-    let k = same.findIndex((m) => m.t === best);
-    let lo = k, hi = k;
-    while (lo > 0 && same[lo].u0 - same[lo - 1].u1 < fs * 1.8) lo--;
-    while (hi < same.length - 1 && same[hi + 1].u0 - same[hi].u1 < fs * 1.8) hi++;
-    let text = '';
-    for (let i = lo; i <= hi; i++) {
-      if (i > lo) text += (same[i].u0 - same[i - 1].u1 > fs * 0.2) ? ' ' : '';
-      text += same[i].t.text;
-    }
-    const u0 = same[lo].u0, u1 = Math.max(...same.slice(lo, hi + 1).map((m) => m.u1));
-    // Corners of the line box in page coordinates
-    const pt = (u, w) => ({ x: best.x + u * ca - w * sa, y: best.y + u * sa + w * ca });
-    const corners = [pt(u0, -fs * 0.95), pt(u1, -fs * 0.95), pt(u1, fs * 0.25), pt(u0, fs * 0.25)];
-    return { text: text.trim(), corners };
+    t._letters = { idx, off };
+    return t._letters;
   }
 
-  /** All text of a page, top to bottom, roughly in reading order. */
-  function pageAllText(p) {
-    const pool = pageTextPool(p).filter((t) => t && !t.hidden && t.text && Math.abs(t.angleRad || 0) < 0.3);
-    pool.sort((m, n) => (Math.abs(m.y - n.y) > Math.min(m.fontSize || 10, n.fontSize || 10) * 0.5 ? m.y - n.y : m.x - n.x));
-    let out = '', lastY = null, lastEnd = 0;
-    for (const t of pool) {
-      const fs = t.fontSize || 10;
-      if (lastY === null) out += t.text;
-      else if (Math.abs(t.y - lastY) > fs * 0.5) out += '\n' + t.text;
-      else out += (t.x - lastEnd > fs * 0.2 ? ' ' : '') + t.text;
-      lastY = t.y; lastEnd = t.x + textWidth(t);
+  /** Reading-order letters of a page: lines (same baseline + angle), items left→right, letters. */
+  function pageLetters(p) {
+    const pool = pageTextPool(p);
+    if (p._tl && p._tl.pool === pool) return p._tl;
+    const items = pool.filter((t) => t && !t.hidden && t.text);
+    const geo = items.map((t) => {
+      const a = t.angleRad || 0, ca = Math.cos(a), sa = Math.sin(a);
+      return { t, a, ca, sa, fs: t.fontSize || 10, u: t.x * ca + t.y * sa, n: -t.x * sa + t.y * ca };
+    });
+    geo.sort((m, q) => (Math.abs(m.a - q.a) > 0.06 ? m.a - q.a : (Math.abs(m.n - q.n) > Math.min(m.fs, q.fs) * 0.5 ? m.n - q.n : m.u - q.u)));
+    const lines = [];
+    for (const g of geo) {
+      const L = lines[lines.length - 1];
+      if (L && Math.abs(L.a - g.a) <= 0.06 && Math.abs(L.n - g.n) <= Math.min(L.fs, g.fs) * 0.5) L.items.push(g);
+      else lines.push({ a: g.a, ca: g.ca, sa: g.sa, n: g.n, fs: g.fs, items: [g] });
     }
+    const units = [];
+    lines.forEach((L, li) => {
+      L.items.sort((m, q) => m.u - q.u);
+      L.fs = Math.max(...L.items.map((g) => g.fs));
+      let lastEnd = null;
+      for (const g of L.items) {
+        const { idx, off } = itemLetters(g.t);
+        const sep = lastEnd === null ? (li > 0 ? '\n' : '') : (g.u - lastEnd > g.fs * 0.2 ? ' ' : '');
+        for (let k = 0; k + 1 < idx.length; k++) {
+          units.push({ li, g, u0: g.u + off[k], u1: g.u + off[k + 1], ch: g.t.text.slice(idx[k], idx[k + 1]), pre: k === 0 ? sep : '' });
+        }
+        lastEnd = g.u + off[off.length - 1];
+      }
+      L.first = units.length ? units.findIndex((x) => x.li === li) : 0;
+      L.last = units.length - 1;
+    });
+    p._tl = { pool, lines, units };
+    return p._tl;
+  }
+
+  /** Nearest letter to a page point (closest line first, then along it). */
+  function letterAt(tl, px, py) {
+    if (!tl.units.length) return -1;
+    let best = null, bestD = Infinity;
+    for (const L of tl.lines) {
+      const n = -px * L.sa + py * L.ca;
+      const d = n < L.n - L.fs ? (L.n - L.fs - n) : (n > L.n + L.fs * 0.3 ? n - L.n - L.fs * 0.3 : 0);
+      const u = px * L.ca + py * L.sa;
+      const lu0 = tl.units[L.first].u0, lu1 = tl.units[L.last].u1;
+      const du = u < lu0 ? lu0 - u : (u > lu1 ? u - lu1 : 0);
+      const score = d * 3 + du;
+      if (score < bestD) { bestD = score; best = { L, u }; }
+    }
+    if (!best) return -1;
+    let k = best.L.first;
+    for (let i = best.L.first; i <= best.L.last; i++) {
+      const un = tl.units[i];
+      if (best.u >= un.u0) k = i;
+      if (best.u < (un.u0 + un.u1) * 0.5) { k = i; break; }
+    }
+    return k;
+  }
+
+  const WORD_STOP = /[\s,.;:!?()[\]{}"'“”‘’|/\\<>=+*&^%$#@~`।]/;
+  function wordAround(tl, k) {
+    let a = k, b = k;
+    if (WORD_STOP.test(tl.units[k].ch)) return [k, k];
+    while (a > 0 && !tl.units[a].pre && tl.units[a - 1].li === tl.units[k].li && !WORD_STOP.test(tl.units[a - 1].ch)) a--;
+    while (b + 1 < tl.units.length && !tl.units[b + 1].pre && tl.units[b + 1].li === tl.units[k].li && !WORD_STOP.test(tl.units[b + 1].ch)) b++;
+    return [a, b];
+  }
+
+  // sel = { pi: page index, a, b } (letter indices in pageLetters order, a <= b)
+  let sel = null;
+  function selText() {
+    if (!sel) return '';
+    const tl = pageLetters(docState.pages[sel.pi]);
+    let out = '';
+    for (let k = sel.a; k <= sel.b; k++) out += (k > sel.a ? tl.units[k].pre : '') + tl.units[k].ch;
     return out.trim();
   }
-
   function copyToClipboard(text) {
-    const b = root.FastPlanAndroid;
-    if (b && typeof b.copyText === 'function') b.copyText(text);
+    const br = root.FastPlanAndroid;
+    if (br && typeof br.copyText === 'function') br.copyText(text);
     else if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
     showToast(tr('textCopied'), 1400);
   }
-
-  let textPick = null;   // { page, text }
-  function showTextHighlight(hit, corners) {
-    const el = $('mTextHi');
-    const xs = corners.map((c) => docState.view.x + (hit.p.x + c.x) * hit.z);
-    const ys = corners.map((c) => docState.view.y + (hit.p.y + c.y) * hit.z);
-    el.style.left = Math.min(...xs) + 'px';
-    el.style.top = Math.min(...ys) + 'px';
-    el.style.width = Math.max(4, Math.max(...xs) - Math.min(...xs)) + 'px';
-    el.style.height = Math.max(4, Math.max(...ys) - Math.min(...ys)) + 'px';
-    el.classList.remove('hidden');
+  function clearSelection() {
+    if (!sel) return;
+    sel = null;
+    $('mSelBar').classList.add('hidden');
+    $('mSelA').classList.add('hidden');
+    $('mSelB').classList.add('hidden');
+    scheduleRender();
   }
-  function closeTextPick() {
-    textPick = null;
-    $('mTextHi').classList.add('hidden');
-    $('mTextSheet').classList.add('hidden');
+  function setSelection(pi, a, b) {
+    sel = { pi, a: Math.min(a, b), b: Math.max(a, b) };
+    $('mSelCopy').textContent = tr('textCopy');
+    $('mSelAll').textContent = tr('selectAll');
+    $('mSelBar').classList.remove('hidden');
+    scheduleRender();
   }
-  function openTextPickAt(sx, sy) {
+  function startSelectionAt(sx, sy) {
     const hit = pageHitAt(sx, sy);
     if (!hit) return false;
-    const line = pickTextLine(hit.p, hit.x, hit.y);
-    if (!line || !line.text) { showToast(tr('textNone'), 1800); return false; }
-    textPick = { page: hit.p, text: line.text };
-    $('mTextSel').textContent = line.text;
-    $('mTextCopy').textContent = tr('textCopy');
-    $('mTextCopyPage').textContent = tr('textCopyPage');
-    $('mTextClose').textContent = tr('close');
-    showTextHighlight(hit, line.corners);
-    $('mTextSheet').classList.remove('hidden');
+    const tl = pageLetters(hit.p);
+    const k = letterAt(tl, hit.x, hit.y);
+    if (k < 0) { showToast(tr('textNone'), 1800); return false; }
+    const [a, b] = wordAround(tl, k);
+    setSelection(hit.i, a, b);
     try { if (navigator.vibrate) navigator.vibrate(18); } catch (_) {}
     return true;
+  }
+
+  // Page point of a letter edge (u along the line, w across: negative = above the baseline)
+  function letterPt(L, u, w) {
+    return { x: u * L.ca - (L.n + w) * L.sa, y: u * L.sa + (L.n + w) * L.ca };
+  }
+
+  /** Called at the end of every render: paints the selection and moves the two handles. */
+  function drawSelection(v) {
+    const ha = $('mSelA'), hb = $('mSelB');
+    if (!sel || !docState || !docState.pages[sel.pi]) { ha.classList.add('hidden'); hb.classList.add('hidden'); return; }
+    const p = docState.pages[sel.pi];
+    const tl = pageLetters(p);
+    if (!tl.units.length || sel.b >= tl.units.length) { clearSelection(); return; }
+    const ox = v.x + p.x * v.zoom, oy = v.y + p.y * v.zoom, z = v.zoom;
+    const S = (pt) => ({ x: ox + pt.x * z, y: oy + pt.y * z });
+    ctx.save();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
+    let k = sel.a;
+    while (k <= sel.b) {
+      const L = tl.lines[tl.units[k].li];
+      let e = k;
+      while (e + 1 <= sel.b && tl.units[e + 1].li === tl.units[k].li) e++;
+      const u0 = tl.units[k].u0, u1 = tl.units[e].u1;
+      const c = [letterPt(L, u0, -L.fs * 0.95), letterPt(L, u1, -L.fs * 0.95), letterPt(L, u1, L.fs * 0.25), letterPt(L, u0, L.fs * 0.25)].map(S);
+      ctx.beginPath(); ctx.moveTo(c[0].x, c[0].y);
+      for (let i = 1; i < 4; i++) ctx.lineTo(c[i].x, c[i].y);
+      ctx.closePath(); ctx.fill();
+      k = e + 1;
+    }
+    ctx.restore();
+    const ua = tl.units[sel.a], ub = tl.units[sel.b];
+    const pa = S(letterPt(tl.lines[ua.li], ua.u0, tl.lines[ua.li].fs * 0.25));
+    const pb = S(letterPt(tl.lines[ub.li], ub.u1, tl.lines[ub.li].fs * 0.25));
+    const place = (el, pt) => {
+      const on = pt.x > -30 && pt.x < viewW + 30 && pt.y > -30 && pt.y < viewH + 30;
+      el.classList.toggle('hidden', !on);
+      if (on) { el.style.left = pt.x + 'px'; el.style.top = pt.y + 'px'; }
+    };
+    place(ha, pa);
+    place(hb, pb);
+  }
+
+  // Drag a handle: the letter under (a bit above) the finger becomes that end of the selection
+  function wireSelHandles() {
+    let dragging = '';
+    const move = (e) => {
+      if (!dragging || !sel) return;
+      e.preventDefault();
+      const t = e.touches[0];
+      const v = docState.view, p = docState.pages[sel.pi];
+      const px = (t.clientX - v.x) / v.zoom - p.x, py = (t.clientY - 26 - v.y) / v.zoom - p.y;
+      const k = letterAt(pageLetters(p), px, py);
+      if (k < 0) return;
+      let a = sel.a, b = sel.b;
+      if (dragging === 'a') a = k; else b = k;
+      if (a > b) { const tmp = a; a = b; b = tmp; dragging = dragging === 'a' ? 'b' : 'a'; }
+      sel.a = a; sel.b = b;
+      scheduleRender();
+    };
+    for (const [id, which] of [['mSelA', 'a'], ['mSelB', 'b']]) {
+      const el = $(id);
+      el.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); dragging = which; }, { passive: false });
+      el.addEventListener('touchmove', move, { passive: false });
+      el.addEventListener('touchend', () => { dragging = ''; }, { passive: true });
+      el.addEventListener('touchcancel', () => { dragging = ''; }, { passive: true });
+    }
+    $('mSelCopy').addEventListener('click', () => { const tx = selText(); if (tx) copyToClipboard(tx); clearSelection(); });
+    $('mSelAll').addEventListener('click', () => {
+      if (!sel) return;
+      const tl = pageLetters(docState.pages[sel.pi]);
+      if (tl.units.length) setSelection(sel.pi, 0, tl.units.length - 1);
+    });
+    $('mSelClose').addEventListener('click', clearSelection);
   }
 
   let linkPending = '';
@@ -1250,6 +1373,7 @@
 
   // --- PDF Open (all pages laid out at once; content loads lazily as you scroll) ---
   async function openPdfBytes(name, uint8Bytes, androidPdfId) {
+    clearSelection();
     showOpeningCanvas(name || 'Document.pdf');
     // Yield 1 frame so the viewer canvas + "Opening file…" spinner paint immediately before heavy parsing!
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -1436,7 +1560,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.18';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.19';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1526,7 +1650,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.18').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.19').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1557,7 +1681,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.18', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.19', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -1600,20 +1724,8 @@
     $('mShareSheet').addEventListener('click', (e) => { if (e.target === $('mShareSheet')) closeShare(); });
     $('mBtnShareApp').addEventListener('click', () => { setDrawerOpen(false); shareAppApk(); });
 
-    // Text pick + link sheets
-    $('mTextCopy').addEventListener('click', () => {
-      const sel = String(root.getSelection ? root.getSelection() : '').trim();
-      if (textPick) copyToClipboard(sel || textPick.text);
-      closeTextPick();
-    });
-    $('mTextCopyPage').addEventListener('click', () => {
-      if (textPick) {
-        const all = pageAllText(textPick.page);
-        if (all) copyToClipboard(all); else showToast(tr('textNone'), 1800);
-      }
-      closeTextPick();
-    });
-    $('mTextClose').addEventListener('click', closeTextPick);
+    // Text selection bar + handles, link sheet
+    wireSelHandles();
     $('mLinkOpen').addEventListener('click', () => {
       const u = linkPending;
       $('mLinkSheet').classList.add('hidden');
@@ -1711,7 +1823,6 @@
 
     canvas.addEventListener('touchstart', (e) => {
       if (!docState) return;
-      if (textPick) closeTextPick();
       stopFling();
       if (zoomAnimId) { cancelAnimationFrame(zoomAnimId); zoomAnimId = 0; gestureZooming = false; }
       if (e.touches.length === 1) {
@@ -1743,7 +1854,7 @@
           longPressed = true;
           panning = false;
           clearTimeout(singleTapTimer);
-          openTextPickAt(sx0, sy0);
+          startSelectionAt(sx0, sy0);
         }, 550);
       } else if (e.touches.length >= 2) {
         clearTimeout(longPressTimer);
@@ -1810,6 +1921,7 @@
             if (!searchOpen && !drawerOpen && docState) {
               const uri = linkAt(tapX, tapY);
               if (uri) { openLinkSheet(uri); return; }
+              if (sel) { clearSelection(); return; }   // a plain tap ends the text selection
               immersive = !immersive;
               syncUi();
             }
@@ -1911,7 +2023,7 @@
   root.__fpHandleAndroidBack = function () {
     if ($('mAboutSheet') && !$('mAboutSheet').classList.contains('hidden')) { $('mAboutSheet').classList.add('hidden'); return 'handled'; }
     if ($('mUpdateSheet') && !$('mUpdateSheet').classList.contains('hidden')) { $('mUpdateSheet').classList.add('hidden'); return 'handled'; }
-    if ($('mTextSheet') && !$('mTextSheet').classList.contains('hidden')) { closeTextPick(); return 'handled'; }
+    if (sel) { clearSelection(); return 'handled'; }
     if ($('mLinkSheet') && !$('mLinkSheet').classList.contains('hidden')) { $('mLinkSheet').classList.add('hidden'); return 'handled'; }
     if ($('mShareSheet') && !$('mShareSheet').classList.contains('hidden')) { $('mShareSheet').classList.add('hidden'); return 'handled'; }
     if (!$('mJumpSheet').classList.contains('hidden')) { $('mJumpSheet').classList.add('hidden'); return 'handled'; }
@@ -1923,7 +2035,7 @@
 
   // Back with a PDF open: close it and show the Recent Files screen (also when the PDF came via Open With)
   function closeDocumentToHome() {
-    closeTextPick();
+    clearSelection();
     $('mLinkSheet').classList.add('hidden');
     if (!docState) return;
     if (flingId) { cancelAnimationFrame(flingId); flingId = 0; }
