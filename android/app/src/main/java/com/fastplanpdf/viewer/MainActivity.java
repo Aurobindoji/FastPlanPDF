@@ -138,6 +138,13 @@ public class MainActivity extends Activity {
         }
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
+            // Only the app's own pages may load inside the WebView (it has the Android bridge); anything else is blocked.
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String u = request.getUrl() == null ? "" : request.getUrl().toString();
+                return !(u.equals(APP_ORIGIN) || u.startsWith(APP_ORIGIN + "/"));
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -192,7 +199,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=21");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=22");
     }
 
     @Override
@@ -625,6 +632,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openRecentPdf(String uriStr) {
             if (uriStr == null || uriStr.trim().isEmpty()) return;
+            if (!uriStr.startsWith("content://")) return;   // never open file:// or other schemes from the page
             runOnUiThread(() -> {
                 String savedLocal = "";
                 String savedName = "";
@@ -698,7 +706,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception ex) {
-                return "1.1.17";
+                return "1.1.18";
             }
         }
 
@@ -711,6 +719,38 @@ public class MainActivity extends Activity {
                     startActivity(i);
                 } catch (Exception ex) {
                     Toast.makeText(MainActivity.this, "लिंक खोलने में त्रुटि", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        /** A web link inside a PDF, after the user confirmed it: only http(s) and mailto. */
+        @JavascriptInterface
+        public void openPdfLink(String urlStr) {
+            if (urlStr == null) return;
+            final String u = urlStr.trim();
+            String low = u.toLowerCase(java.util.Locale.ROOT);
+            if (!(low.startsWith("https://") || low.startsWith("http://") || low.startsWith("mailto:")) || u.length() > 2048) return;
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+                    i.addCategory(Intent.CATEGORY_BROWSABLE);
+                    startActivity(i);
+                } catch (Exception ex) {
+                    Toast.makeText(MainActivity.this, "लिंक खोलने में त्रुटि / Could not open the link", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        /** Copies text the user picked in a PDF. */
+        @JavascriptInterface
+        public void copyText(String text) {
+            if (text == null) return;
+            final String t = text.length() > 200000 ? text.substring(0, 200000) : text;
+            runOnUiThread(() -> {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("PDF text", t));
+                } catch (Exception ignored) {
                 }
             });
         }

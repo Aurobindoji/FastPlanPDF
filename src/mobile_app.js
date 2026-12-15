@@ -73,7 +73,15 @@
       shareOnlyAndroid: 'शेयर शीट केवल Android ऐप में उपलब्ध है',
       openErr: 'PDF खोलने में त्रुटि: ',
       errPrefix: 'त्रुटि: ',
-      locale: 'hi-IN'
+      locale: 'hi-IN',
+      textCopy: 'Copy',
+      textCopied: 'Copy हो गया',
+      textCopyPage: 'पूरे पेज का text',
+      textNone: 'यहाँ कोई text नहीं मिला (यह चित्र या scan हो सकता है)',
+      close: 'बंद करें',
+      linkTitle: 'Link खोलें?',
+      linkOpen: 'खोलें',
+      linkNote: 'यह link PDF के अंदर है और आपके browser में खुलेगा। अनजान link न खोलें।'
     },
     en: {
       recent: 'Recent Files',
@@ -114,7 +122,15 @@
       shareOnlyAndroid: 'Share sheet is available in the Android app',
       openErr: 'Failed to open PDF: ',
       errPrefix: 'Error: ',
-      locale: 'en-IN'
+      locale: 'en-IN',
+      textCopy: 'Copy',
+      textCopied: 'Copied',
+      textCopyPage: 'Whole page text',
+      textNone: 'No text here (it may be a picture or a scan)',
+      close: 'Close',
+      linkTitle: 'Open link?',
+      linkOpen: 'Open',
+      linkNote: 'This link is inside the PDF and opens in your browser. Do not open links you do not trust.'
     }
   };
   const tr = (k) => (I18N[lang] && I18N[lang][k]) || I18N.hi[k] || k;
@@ -1023,6 +1039,139 @@
     });
   }
 
+  // ---- Long-press text pick + PDF web links ----
+  function pageHitAt(sx, sy) {
+    const d = docState;
+    if (!d || !d.pages) return null;
+    const v = d.view, z = v.zoom || 1;
+    const wx = (sx - v.x) / z, wy = (sy - v.y) / z;
+    for (let i = 0; i < d.pages.length; i++) {
+      const p = d.pages[i];
+      if (!p || !(p.w > 0)) continue;
+      if (wx >= p.x && wx <= p.x + p.w && wy >= p.y && wy <= p.y + p.h) return { i, p, x: wx - p.x, y: wy - p.y, z };
+    }
+    return null;
+  }
+
+  function pageTextPool(p) {
+    return (p && ((p.vec && p.vec.texts) || (p.ras && p.ras.texts) || p.vecTexts)) || [];
+  }
+
+  const textWidth = (t) => (t.w > 0 ? t.w : String(t.text || '').length * (t.fontSize || 10) * 0.55 * (t.scaleXRatio || 1));
+
+  /** The text line under a page point: the touched item plus its neighbours on the same baseline. */
+  function pickTextLine(p, px, py) {
+    const pool = pageTextPool(p).filter((t) => t && !t.hidden && t.text);
+    let best = null, bestScore = Infinity;
+    for (const t of pool) {
+      const fs = t.fontSize || 10, a = t.angleRad || 0;
+      const dx = px - t.x, dy = py - t.y;
+      const u = dx * Math.cos(a) + dy * Math.sin(a);
+      const w = -dx * Math.sin(a) + dy * Math.cos(a);
+      if (u < -fs * 0.4 || u > textWidth(t) + fs * 0.4 || w < -fs * 1.15 || w > fs * 0.45) continue;
+      const score = Math.abs(w + fs * 0.35) / fs;
+      if (score < bestScore) { bestScore = score; best = t; }
+    }
+    if (!best) return null;
+    const fs = best.fontSize || 10, a = best.angleRad || 0, ca = Math.cos(a), sa = Math.sin(a);
+    const same = [];
+    for (const t of pool) {
+      if (Math.abs((t.angleRad || 0) - a) > 0.06) continue;
+      const dx = t.x - best.x, dy = t.y - best.y;
+      const u = dx * ca + dy * sa, w = -dx * sa + dy * ca;
+      if (Math.abs(w) <= fs * 0.5) same.push({ t, u0: u, u1: u + textWidth(t) });
+    }
+    same.sort((m, n) => m.u0 - n.u0);
+    let k = same.findIndex((m) => m.t === best);
+    let lo = k, hi = k;
+    while (lo > 0 && same[lo].u0 - same[lo - 1].u1 < fs * 1.8) lo--;
+    while (hi < same.length - 1 && same[hi + 1].u0 - same[hi].u1 < fs * 1.8) hi++;
+    let text = '';
+    for (let i = lo; i <= hi; i++) {
+      if (i > lo) text += (same[i].u0 - same[i - 1].u1 > fs * 0.2) ? ' ' : '';
+      text += same[i].t.text;
+    }
+    const u0 = same[lo].u0, u1 = Math.max(...same.slice(lo, hi + 1).map((m) => m.u1));
+    // Corners of the line box in page coordinates
+    const pt = (u, w) => ({ x: best.x + u * ca - w * sa, y: best.y + u * sa + w * ca });
+    const corners = [pt(u0, -fs * 0.95), pt(u1, -fs * 0.95), pt(u1, fs * 0.25), pt(u0, fs * 0.25)];
+    return { text: text.trim(), corners };
+  }
+
+  /** All text of a page, top to bottom, roughly in reading order. */
+  function pageAllText(p) {
+    const pool = pageTextPool(p).filter((t) => t && !t.hidden && t.text && Math.abs(t.angleRad || 0) < 0.3);
+    pool.sort((m, n) => (Math.abs(m.y - n.y) > Math.min(m.fontSize || 10, n.fontSize || 10) * 0.5 ? m.y - n.y : m.x - n.x));
+    let out = '', lastY = null, lastEnd = 0;
+    for (const t of pool) {
+      const fs = t.fontSize || 10;
+      if (lastY === null) out += t.text;
+      else if (Math.abs(t.y - lastY) > fs * 0.5) out += '\n' + t.text;
+      else out += (t.x - lastEnd > fs * 0.2 ? ' ' : '') + t.text;
+      lastY = t.y; lastEnd = t.x + textWidth(t);
+    }
+    return out.trim();
+  }
+
+  function copyToClipboard(text) {
+    const b = root.FastPlanAndroid;
+    if (b && typeof b.copyText === 'function') b.copyText(text);
+    else if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+    showToast(tr('textCopied'), 1400);
+  }
+
+  let textPick = null;   // { page, text }
+  function showTextHighlight(hit, corners) {
+    const el = $('mTextHi');
+    const xs = corners.map((c) => docState.view.x + (hit.p.x + c.x) * hit.z);
+    const ys = corners.map((c) => docState.view.y + (hit.p.y + c.y) * hit.z);
+    el.style.left = Math.min(...xs) + 'px';
+    el.style.top = Math.min(...ys) + 'px';
+    el.style.width = Math.max(4, Math.max(...xs) - Math.min(...xs)) + 'px';
+    el.style.height = Math.max(4, Math.max(...ys) - Math.min(...ys)) + 'px';
+    el.classList.remove('hidden');
+  }
+  function closeTextPick() {
+    textPick = null;
+    $('mTextHi').classList.add('hidden');
+    $('mTextSheet').classList.add('hidden');
+  }
+  function openTextPickAt(sx, sy) {
+    const hit = pageHitAt(sx, sy);
+    if (!hit) return false;
+    const line = pickTextLine(hit.p, hit.x, hit.y);
+    if (!line || !line.text) { showToast(tr('textNone'), 1800); return false; }
+    textPick = { page: hit.p, text: line.text };
+    $('mTextSel').textContent = line.text;
+    $('mTextCopy').textContent = tr('textCopy');
+    $('mTextCopyPage').textContent = tr('textCopyPage');
+    $('mTextClose').textContent = tr('close');
+    showTextHighlight(hit, line.corners);
+    $('mTextSheet').classList.remove('hidden');
+    try { if (navigator.vibrate) navigator.vibrate(18); } catch (_) {}
+    return true;
+  }
+
+  let linkPending = '';
+  function linkAt(sx, sy) {
+    const hit = pageHitAt(sx, sy);
+    if (!hit) return '';
+    const links = (hit.p.vec && hit.p.vec.links) || (hit.p.ras && hit.p.ras.links) || [];
+    const pad = 6 / hit.z;   // a little touch tolerance
+    const l = links.find((k) => hit.x >= k.x0 - pad && hit.x <= k.x1 + pad && hit.y >= k.y0 - pad && hit.y <= k.y1 + pad);
+    return l ? l.uri : '';
+  }
+  function openLinkSheet(uri) {
+    linkPending = uri;
+    $('mLinkTitle').textContent = tr('linkTitle');
+    $('mLinkUrl').textContent = uri;
+    $('mLinkNote').textContent = tr('linkNote');
+    $('mLinkOpen').textContent = tr('linkOpen');
+    $('mLinkCancel').textContent = tr('cancel');
+    $('mLinkCopy').textContent = tr('textCopy');
+    $('mLinkSheet').classList.remove('hidden');
+  }
+
   function setDrawerOpen(on) {
     drawerOpen = Boolean(on);
     $('mDrawer').classList.toggle('open', drawerOpen);
@@ -1287,7 +1436,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.17';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.18';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1377,7 +1526,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.17').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.18').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1387,7 +1536,7 @@
         const dt = res.updatedAt ? new Date(res.updatedAt).toLocaleDateString(tr('locale'), { day: 'numeric', month: 'short', year: 'numeric' }) : '';
         const instLbl = lang === 'hi' ? 'वर्तमान वर्ज़न' : 'Installed';
         if (hasNewer) {
-          $('mUpdBody').innerHTML = `${tr('updateFound')}<br/><br/><b>${latestTag}</b>${dt ? ' &nbsp;•&nbsp; ' + dt : ''}<br/><span style="font-size:11.5px;color:#94a3b8">${instLbl}: v${curVer}</span>`;
+          $('mUpdBody').innerHTML = `${tr('updateFound')}<br/><br/><b>${String(latestTag).replace(/[&<>"']/g, (ch) => '&#' + ch.charCodeAt(0) + ';')}</b>${dt ? ' &nbsp;•&nbsp; ' + dt : ''}<br/><span style="font-size:11.5px;color:#94a3b8">${instLbl}: v${curVer}</span>`;
           $('mUpdDownload').classList.remove('hidden');
         } else {
           $('mUpdBody').innerHTML = `<span style="color:#4ade80;font-weight:700">${tr('updateUpToDate')}</span><br/><br/><span style="font-size:12px;color:#cbd5e1">${instLbl}: <b>v${curVer}</b></span>`;
@@ -1408,7 +1557,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.17', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.18', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -1451,6 +1600,31 @@
     $('mShareSheet').addEventListener('click', (e) => { if (e.target === $('mShareSheet')) closeShare(); });
     $('mBtnShareApp').addEventListener('click', () => { setDrawerOpen(false); shareAppApk(); });
 
+    // Text pick + link sheets
+    $('mTextCopy').addEventListener('click', () => {
+      const sel = String(root.getSelection ? root.getSelection() : '').trim();
+      if (textPick) copyToClipboard(sel || textPick.text);
+      closeTextPick();
+    });
+    $('mTextCopyPage').addEventListener('click', () => {
+      if (textPick) {
+        const all = pageAllText(textPick.page);
+        if (all) copyToClipboard(all); else showToast(tr('textNone'), 1800);
+      }
+      closeTextPick();
+    });
+    $('mTextClose').addEventListener('click', closeTextPick);
+    $('mLinkOpen').addEventListener('click', () => {
+      const u = linkPending;
+      $('mLinkSheet').classList.add('hidden');
+      if (!u) return;
+      if (root.FastPlanAndroid && typeof root.FastPlanAndroid.openPdfLink === 'function') root.FastPlanAndroid.openPdfLink(u);
+      else root.open(u, '_blank', 'noopener');
+    });
+    $('mLinkCopy').addEventListener('click', () => { if (linkPending) copyToClipboard(linkPending); $('mLinkSheet').classList.add('hidden'); });
+    $('mLinkCancel').addEventListener('click', () => $('mLinkSheet').classList.add('hidden'));
+    $('mLinkSheet').addEventListener('click', (e) => { if (e.target === $('mLinkSheet')) $('mLinkSheet').classList.add('hidden'); });
+
     // Floating Page Pill -> Jump Modal
     $('mPagePill').addEventListener('click', () => {
       if (!docState || docState.pageCount <= 1) return;
@@ -1479,6 +1653,7 @@
     let sx0 = 0, sy0 = 0, lastX = 0, lastY = 0;
     let pDist0 = 0, pZoom0 = 1, pWx = 0, pWy = 0;
     let lastTapTs = 0, lastTapX = 0, lastTapY = 0;
+    let longPressTimer = 0, longPressed = false;
     let samples = [];
     let panAxis = '';
     let curVx = 0, curVy = 0, stopTs = 0;
@@ -1536,6 +1711,7 @@
 
     canvas.addEventListener('touchstart', (e) => {
       if (!docState) return;
+      if (textPick) closeTextPick();
       stopFling();
       if (zoomAnimId) { cancelAnimationFrame(zoomAnimId); zoomAnimId = 0; gestureZooming = false; }
       if (e.touches.length === 1) {
@@ -1559,7 +1735,18 @@
         sx0 = t.clientX; sy0 = t.clientY;
         lastX = t.clientX; lastY = t.clientY;
         samples = [{ t: now, x: t.clientX, y: t.clientY }];
+        // Hold still on text for a moment: pick that line of text
+        longPressed = false;
+        clearTimeout(longPressTimer);
+        longPressTimer = setTimeout(() => {
+          if (!panning || pinching || Math.hypot(lastX - sx0, lastY - sy0) > 10) return;
+          longPressed = true;
+          panning = false;
+          clearTimeout(singleTapTimer);
+          openTextPickAt(sx0, sy0);
+        }, 550);
       } else if (e.touches.length >= 2) {
+        clearTimeout(longPressTimer);
         e.preventDefault();
         panning = false; pinching = true;
         gestureZooming = true;
@@ -1596,6 +1783,7 @@
             panAxis = Math.abs(tdy) > Math.abs(tdx) * 1.3 ? 'v' : (Math.abs(tdx) > Math.abs(tdy) * 1.3 ? 'h' : 'f');
           }
         }
+        if (Math.hypot(t.clientX - sx0, t.clientY - sy0) > 10) clearTimeout(longPressTimer);
         // Incremental move + clamp: reversing direction at an edge responds at once
         if (panAxis !== 'v') docState.view.x += t.clientX - lastX;
         if (panAxis !== 'h') docState.view.y += t.clientY - lastY;
@@ -1610,13 +1798,18 @@
     }, { passive: false });
 
     const endTouch = (e) => {
+      clearTimeout(longPressTimer);
+      if (longPressed) { longPressed = false; return; }
       let flung = false;
       if (panning && !pinching && e && e.changedTouches && e.changedTouches.length === 1) {
         const ct = e.changedTouches[0];
         if (Math.hypot(ct.clientX - sx0, ct.clientY - sy0) < 9) {
           clearTimeout(singleTapTimer);
+          const tapX = ct.clientX, tapY = ct.clientY;
           singleTapTimer = setTimeout(() => {
             if (!searchOpen && !drawerOpen && docState) {
+              const uri = linkAt(tapX, tapY);
+              if (uri) { openLinkSheet(uri); return; }
               immersive = !immersive;
               syncUi();
             }
@@ -1718,6 +1911,8 @@
   root.__fpHandleAndroidBack = function () {
     if ($('mAboutSheet') && !$('mAboutSheet').classList.contains('hidden')) { $('mAboutSheet').classList.add('hidden'); return 'handled'; }
     if ($('mUpdateSheet') && !$('mUpdateSheet').classList.contains('hidden')) { $('mUpdateSheet').classList.add('hidden'); return 'handled'; }
+    if ($('mTextSheet') && !$('mTextSheet').classList.contains('hidden')) { closeTextPick(); return 'handled'; }
+    if ($('mLinkSheet') && !$('mLinkSheet').classList.contains('hidden')) { $('mLinkSheet').classList.add('hidden'); return 'handled'; }
     if ($('mShareSheet') && !$('mShareSheet').classList.contains('hidden')) { $('mShareSheet').classList.add('hidden'); return 'handled'; }
     if (!$('mJumpSheet').classList.contains('hidden')) { $('mJumpSheet').classList.add('hidden'); return 'handled'; }
     if (drawerOpen) { setDrawerOpen(false); return 'handled'; }
@@ -1728,6 +1923,8 @@
 
   // Back with a PDF open: close it and show the Recent Files screen (also when the PDF came via Open With)
   function closeDocumentToHome() {
+    closeTextPick();
+    $('mLinkSheet').classList.add('hidden');
     if (!docState) return;
     if (flingId) { cancelAnimationFrame(flingId); flingId = 0; }
     if (zoomAnimId) { cancelAnimationFrame(zoomAnimId); zoomAnimId = 0; }

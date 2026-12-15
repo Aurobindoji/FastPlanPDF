@@ -9,6 +9,11 @@
 (function (root) {
   'use strict';
 
+  // Text that comes from a PDF (layer names, search hits, file names) or from the network must never
+  // be read as HTML: a crafted PDF could otherwise run script inside the app.
+  const escHtml = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const safeCssColor = (c) => (/^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\))$/i.test(String(c || '')) ? c : '#888888');
+
   const VectorEngine = root.FP && root.FP.VectorEngine;
   const RasterEngine = root.FP && root.FP.RasterEngine;
 
@@ -1528,7 +1533,7 @@
           const on = !tab.hiddenLayers.has(ly.name);
           const row = document.createElement('label');
           row.className = 'lp-row';
-          row.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''} /><span class="lp-swatch" style="background:${ly.color}"></span><span class="lp-name" title="${ly.name}">${ly.name}</span><span class="lp-cnt">${ly.lineCount + (ly.fillCount || 0) + ly.textCount}</span>`;
+          row.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''} /><span class="lp-swatch" style="background:${safeCssColor(ly.color)}"></span><span class="lp-name" title="${escHtml(ly.name)}">${escHtml(ly.name)}</span><span class="lp-cnt">${ly.lineCount + (ly.fillCount || 0) + ly.textCount}</span>`;
           row.querySelector('input').addEventListener('change', (e) => {
             if (e.target.checked) tab.hiddenLayers.delete(ly.name); else tab.hiddenLayers.add(ly.name);
             tab._vecCache = null; tab._mmCache = null;
@@ -1558,7 +1563,7 @@
         ['Layers', vp ? `${vp.layers.length}` : '—'],
         ['Parse Time', vp ? `${vp.parseMs} ms` : '—']
       ];
-      bodyEl.innerHTML = rows.map(([k, v]) => `<div class="info-kv"><span>${k}</span><b>${v}</b></div>`).join('');
+      bodyEl.innerHTML = rows.map(([k, v]) => `<div class="info-kv"><span>${escHtml(k)}</span><b>${escHtml(v)}</b></div>`).join('');
     } else if (state.activePanel === 'settings') {
       titleEl.textContent = 'Settings (सेटिंग्स)';
       bodyEl.innerHTML = `
@@ -1625,12 +1630,12 @@
       const dg = setup && String(setup.digest || '').startsWith('sha256:') ? String(setup.digest).slice(7) : '';
       updPending = { tag, installed, url: setup ? setup.browser_download_url : '', sha256: dg, size: setup ? Number(setup.size) || 0 : 0 };
       const canInApp = installed && setup && dg;
-      updDialog(`नया अपडेट उपलब्ध है: <b>${tag}</b><br/><span style="color:#94a3b8">वर्तमान वर्ज़न: v${cur}</span>`
+      updDialog(`नया अपडेट उपलब्ध है: <b>${escHtml(tag)}</b><br/><span style="color:#94a3b8">वर्तमान वर्ज़न: v${cur}</span>`
         + (canInApp ? '' : '<br/><span style="color:#94a3b8">यह Portable ऐप है — डाउनलोड पेज ब्राउज़र में खुलेगा।</span>'),
         { goLabel: canInApp ? 'अपडेट करें' : 'डाउनलोड पेज खोलें' });
       updPending.inApp = Boolean(canInApp);
     } catch (err) {
-      updDialog(null, { status: `अपडेट जाँच नहीं हो सकी (इंटरनेट चेक करें): ${err && err.message ? err.message : err}`, err: true });
+      updDialog(null, { status: `अपडेट जाँच नहीं हो सकी (इंटरनेट चेक करें): ${escHtml(err && err.message ? err.message : err)}`, err: true });
     }
   }
   async function runDesktopUpdate() {
@@ -1656,7 +1661,7 @@
     state.tabs.forEach((t) => {
       const div = document.createElement('div');
       div.className = `pdf-tab${t.id === state.activeTabId ? ' active' : ''}`;
-      div.innerHTML = `<span>${t.mode === 'vector' ? '⚡' : '🖼️'}</span><span class="tab-title" title="${t.name}">${t.name}</span><button class="tab-x" title="Close">✕</button>`;
+      div.innerHTML = `<span>${t.mode === 'vector' ? '⚡' : '🖼️'}</span><span class="tab-title" title="${escHtml(t.name)}">${escHtml(t.name)}</span><button class="tab-x" title="Close">✕</button>`;
       div.addEventListener('click', (e) => {
         if (e.target.classList.contains('tab-x')) { closeTab(t.id); return; }
         state.activeTabId = t.id;
@@ -1740,7 +1745,7 @@
       return;
     }
     const d = pageDims(tab), vp = tab.vecPage;
-    $('statusLeft').innerHTML = `<b>${tab.name}</b> &nbsp;•&nbsp; Page ${tab.pageIndex + 1}/${tab.pageCount} &nbsp;•&nbsp; ${Math.round(d.rawW * 0.352778)} × ${Math.round(d.rawH * 0.352778)} mm`;
+    $('statusLeft').innerHTML = `<b>${escHtml(tab.name)}</b> &nbsp;•&nbsp; Page ${tab.pageIndex + 1}/${tab.pageCount} &nbsp;•&nbsp; ${Math.round(d.rawW * 0.352778)} × ${Math.round(d.rawH * 0.352778)} mm`;
     $('statusMode').textContent = tab.mode === 'vector' ? '⚡ Vector CAD (60 FPS)' : '🖼️ HD Raster';
     $('statusMetrics').textContent = (tab.mode === 'vector' && vp)
       ? `${vp.lines.length.toLocaleString()} lines • ${(vp.fills ? vp.fills.length : 0).toLocaleString()} fills • ${vp.texts.length.toLocaleString()} texts • ${vp.layers.length} layers`
@@ -1782,7 +1787,7 @@
     tab.searchMatches.slice(0, 35).forEach((m, idx) => {
       const row = document.createElement('div');
       row.className = `sr-item${idx === 0 ? ' active' : ''}`;
-      row.innerHTML = `<span class="sr-txt">${m.text}</span><span class="sr-meta">${m.layer || ''}</span>`;
+      row.innerHTML = `<span class="sr-txt">${escHtml(m.text)}</span><span class="sr-meta">${escHtml(m.layer || '')}</span>`;
       row.addEventListener('click', () => jumpToMatch(idx));
       pop.appendChild(row);
     });

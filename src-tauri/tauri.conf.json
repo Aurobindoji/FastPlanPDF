@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "FastPlanPDF",
-  "version": "1.1.17",
+  "version": "1.1.18",
   "identifier": "com.fastplanpdf.viewer",
   "build": {
     "beforeBuildCommand": "node scripts/prepare-web.js",
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "FastPlanPDF v1.1.17 — 60 FPS CAD Engineering PDF Viewer",
+        "title": "FastPlanPDF v1.1.18 — 60 FPS CAD Engineering PDF Viewer",
         "width": 1380,
         "height": 860,
         "minWidth": 820,
@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' blob: data:; connect-src 'self' ipc: http://ipc.localhost blob: data: https://api.github.com;"
+      "csp": "default-src 'self' blob: data:; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' blob: data:; connect-src 'self' ipc: http://ipc.localhost blob: data: https://api.github.com;"
     }
   },
   "bundle": {

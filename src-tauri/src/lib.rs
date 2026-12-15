@@ -46,6 +46,23 @@ fn read_local_pdf(path: String) -> LocalPdfPayload {
         .and_then(|s| s.to_str())
         .unwrap_or("document.pdf")
         .to_string();
+    // Only ordinary .pdf files: the page may ask for a path, so never let it read anything else.
+    let is_pdf = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false);
+    let is_file = std::fs::metadata(&p).map(|m| m.is_file()).unwrap_or(false);
+    if !is_pdf || !is_file {
+        return LocalPdfPayload {
+            ok: false,
+            name,
+            path,
+            base64_data: String::new(),
+            size: 0,
+            error: Some("Not a PDF file".into()),
+        };
+    }
     match std::fs::read(&p) {
         Ok(bytes) => {
             let size = bytes.len();
@@ -101,6 +118,33 @@ fn open_releases_page() -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Accepts only https://github.com/Aurobindoji/FastPlanPDF/releases/download/v1.2.3/FastPlanPDF-Setup-1.2.3.exe
+/// (no "..", no %-escapes, no query), so the page cannot point the updater at any other file.
+fn is_release_setup_url(url: &str) -> bool {
+    let rest = match url.strip_prefix(UPDATE_URL_PREFIX) {
+        Some(r) => r,
+        None => return false,
+    };
+    if rest.contains("..") || rest.contains('%') || rest.contains('?') || rest.contains('#') || rest.contains('\\') {
+        return false;
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.len() != 2 {
+        return false;
+    }
+    let is_ver = |v: &str| {
+        let nums: Vec<&str> = v.split('.').collect();
+        nums.len() == 3 && nums.iter().all(|n| !n.is_empty() && n.len() <= 4 && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let tag_ok = parts[0].strip_prefix('v').map(is_ver).unwrap_or(false);
+    let file_ok = parts[1]
+        .strip_prefix("FastPlanPDF-Setup-")
+        .and_then(|f| f.strip_suffix(".exe"))
+        .map(is_ver)
+        .unwrap_or(false);
+    tag_ok && file_ok
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|b| format!("{:02x}", b)).collect()
@@ -110,8 +154,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// GitHub release asset, starts the installer and closes this app so files can be replaced.
 #[tauri::command]
 async fn download_and_run_update(app: AppHandle, url: String, sha256: String, size: u64) -> Result<(), String> {
-    let lower = url.to_lowercase();
-    if !url.starts_with(UPDATE_URL_PREFIX) || !lower.ends_with(".exe") || !lower.contains("-setup-") {
+    if !is_release_setup_url(&url) {
         return Err("Not a FastPlanPDF Setup file".into());
     }
     let want_sha = sha256.trim().to_lowercase();
@@ -212,4 +255,26 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running FastPlanPDF");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_release_setup_url;
+
+    #[test]
+    fn update_url_must_be_a_real_setup_asset() {
+        let ok = "https://github.com/Aurobindoji/FastPlanPDF/releases/download/v1.1.18/FastPlanPDF-Setup-1.1.18.exe";
+        assert!(is_release_setup_url(ok));
+        for bad in [
+            "https://github.com/Aurobindoji/FastPlanPDF/releases/download/../../../evil/repo/releases/download/x/a-setup-.exe",
+            "https://github.com/Aurobindoji/FastPlanPDF/releases/download/v1.1.18/%2e%2e/FastPlanPDF-Setup-1.1.18.exe",
+            "https://github.com/Aurobindoji/FastPlanPDF/releases/download/v1.1.18/FastPlanPDF-Setup-1.1.18.exe?x=1",
+            "https://github.com/Aurobindoji/FastPlanPDF/releases/download/v1.1.18/Other-Setup-1.1.18.exe",
+            "https://github.com/Aurobindoji/FastPlanPDF/releases/download/latest/FastPlanPDF-Setup-1.1.18.exe",
+            "https://github.com/Aurobindoji/FastPlanPDF/releases/download/v1.1.18/sub/FastPlanPDF-Setup-1.1.18.exe",
+            "https://example.com/FastPlanPDF-Setup-1.1.18.exe",
+        ] {
+            assert!(!is_release_setup_url(bad), "{bad}");
+        }
+    }
 }

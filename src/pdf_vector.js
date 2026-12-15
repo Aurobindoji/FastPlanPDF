@@ -607,11 +607,34 @@
       (lines.length >= 80 && lines.length >= texts.length)
     );
 
+    // Web links on the page (Link annotations with a URI action), in the same upright page coordinates
+    const links = [];
+    try {
+      const annots = doc.resolve(page.dict.Annots);
+      if (Array.isArray(annots)) {
+        for (const aRef of annots.slice(0, 1000)) {
+          const a = doc.resolve(aRef);
+          if (!a || a.Subtype !== '/Link') continue;
+          const act = doc.resolve(a.A);
+          if (!act || act.S !== '/URI') continue;
+          let uri = doc.resolve(act.URI);
+          if (uri && uri.__hex) uri = uri.raw;
+          uri = String(uri || '').trim();
+          if (uri.length > 2048 || !/^(https?:\/\/|mailto:)/i.test(uri)) continue;
+          const r = (doc.resolve(a.Rect) || []).map((v) => Number(doc.resolve(v)));
+          if (r.length !== 4 || r.some((v) => !Number.isFinite(v))) continue;
+          const p1 = toScreenPt(r[0], r[1]), p2 = toScreenPt(r[2], r[3]);
+          links.push({ x0: Math.min(p1.x, p2.x), y0: Math.min(p1.y, p2.y), x1: Math.max(p1.x, p2.x), y1: Math.max(p1.y, p2.y), uri });
+        }
+      }
+    } catch (_) {}
+
     return {
       ok: true,
       pageIndex: pIdx,
       pageCount: doc.pages.length,
       pageRotate: pageRot,
+      links,
       pageW,
       pageH,
       lines,

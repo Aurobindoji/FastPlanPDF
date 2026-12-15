@@ -23,7 +23,7 @@
     // Pass a clean copy because pdf.js transfers the ArrayBuffer to its worker!
     const copy = new Uint8Array(uint8Bytes.length);
     copy.set(uint8Bytes);
-    const task = root.pdfjsLib.getDocument({ data: copy, verbosity: 0 });
+    const task = root.pdfjsLib.getDocument({ data: copy, verbosity: 0, isEvalSupported: false });
     return await task.promise;
   }
 
@@ -56,15 +56,29 @@
         const it = tc.items[i];
         const str = String(it.str || '').trim();
         if (!str || !Array.isArray(it.transform) || it.transform.length < 6) continue;
-        const m = it.transform;
+        // Text position through the page viewport (handles /Rotate and MediaBox offsets)
+        const m = root.pdfjsLib.Util.transform(vp1.transform, it.transform);
         const x = m[4];
-        const y = pageH - m[5];
+        const y = m[5];
         const fontSize = Math.max(3, Math.hypot(m[2], m[3]) || it.height || 10);
-        texts.push({ text: str, lc: str.toLowerCase(), x, y, fontSize, layer: 'PDF' });
+        const angleRad = Math.atan2(m[1], m[0]);
+        texts.push({ text: str, lc: str.toLowerCase(), x, y, fontSize, angleRad, w: Math.abs(it.width || 0), layer: 'PDF' });
       }
     } catch (_) {}
 
-    return { page, pageIndex: pageIndex || 0, pageW, pageH, baseScale, canvas, texts, hdPatch: null, _activeRenderTask: null };
+    // Web links (Link annotations with a URL), in the same page coordinates
+    const links = [];
+    try {
+      const anns = await page.getAnnotations({ intent: 'display' });
+      for (const a of anns || []) {
+        const uri = String((a && a.subtype === 'Link' && (a.url || a.unsafeUrl)) || '').trim();
+        if (!uri || uri.length > 2048 || !/^(https?:\/\/|mailto:)/i.test(uri) || !Array.isArray(a.rect)) continue;
+        const r = vp1.convertToViewportRectangle(a.rect);
+        links.push({ x0: Math.min(r[0], r[2]), y0: Math.min(r[1], r[3]), x1: Math.max(r[0], r[2]), y1: Math.max(r[1], r[3]), uri });
+      }
+    } catch (_) {}
+
+    return { page, pageIndex: pageIndex || 0, pageW, pageH, baseScale, canvas, texts, links, hdPatch: null, _activeRenderTask: null };
   }
 
   /**
