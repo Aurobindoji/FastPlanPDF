@@ -394,19 +394,6 @@
     afterViewChange();
   }
 
-  // px/py are page-local points on page pageIdx
-  function zoomToPoint(pageIdx, px, py, fontSize) {
-    if (!docState) return;
-    const p = docState.pages[pageIdx] || curPage();
-    const fitZ = Math.min(effW() / Math.max(10, p.w), viewH / Math.max(10, p.h));
-    const idealZ = fontSize ? Math.max(fitZ * 3.2, Math.min(40, 20 / Math.max(1.2, fontSize))) : Math.max(fitZ * 4, 3.0);
-    docState.view.zoom = clampZoom(idealZ);
-    docState.view.x = effW() * 0.5 - (p.x + px) * docState.view.zoom;
-    docState.view.y = viewH * 0.5 - (p.y + py) * docState.view.zoom;
-    clampView();
-    afterViewChange();
-  }
-
   // Called after every pan / zoom / jump: redraw, refresh page pill, load pages coming into view
   function afterViewChange() {
     scheduleRender();
@@ -1498,8 +1485,31 @@
     docState.searchIdx = ((idx % n) + n) % n;
     $('mSearchCount').textContent = `${docState.searchIdx + 1}/${n}`;
     const m = docState.searchMatches[docState.searchIdx];
-    zoomToPoint(docState.searchPage, m.x, m.y, m.fontSize);
+    panToMatch(docState.searchPage, m);
     ensurePulseLoop();
+  }
+
+  // Search never changes the zoom (the user zooms by hand): the match is only brought into view at
+  // the current zoom, smoothly, and marked by the animated highlight. If it is already on screen
+  // nothing moves.
+  function panToMatch(pageIdx, m) {
+    if (!docState) return;
+    const p = docState.pages[pageIdx] || curPage();
+    const v = docState.view;
+    const fs = m.fontSize || 8;
+    const a = m.angleRad || 0, ca = Math.cos(a), sa = Math.sin(a);
+    const half = (String(m.text || '').length * fs * 0.62) * 0.5;
+    // middle of the text, a little above the baseline, in page coordinates
+    const cx = m.x + ca * half + sa * fs * 0.35;
+    const cy = m.y + sa * half - ca * fs * 0.35;
+    const sx = v.x + (p.x + cx) * v.zoom, sy = v.y + (p.y + cy) * v.zoom;
+    const top = 70, bottom = viewH - 90, left = 30, right = effW() - 30;
+    if (sx >= left && sx <= right && sy >= top && sy <= bottom) { scheduleRender(); return; }
+    animateViewTo(() => {
+      v.x = effW() * 0.5 - (p.x + cx) * v.zoom;
+      v.y = viewH * 0.45 - (p.y + cy) * v.zoom;
+      clampView();
+    });
   }
 
   function resizeCanvas(doRender = true) {
@@ -1583,7 +1593,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.21';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.22';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1673,7 +1683,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.21').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.22').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1704,7 +1714,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.21', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.22', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
