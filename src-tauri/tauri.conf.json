@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "FastPlanPDF",
-  "version": "1.1.22",
+  "version": "1.1.23",
   "identifier": "com.fastplanpdf.viewer",
   "build": {
     "beforeBuildCommand": "node scripts/prepare-web.js",
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "FastPlanPDF v1.1.22 — 60 FPS CAD Engineering PDF Viewer",
+        "title": "FastPlanPDF v1.1.23 — 60 FPS CAD Engineering PDF Viewer",
         "width": 1380,
         "height": 860,
         "minWidth": 820,

@@ -29,7 +29,7 @@
 
 ---
 
-## Android App (v1.1.22)
+## Android App (v1.1.23)
 
 A clean phone reader that uses the same Vector + HD Raster engines, fully offline.
 
@@ -40,7 +40,8 @@ A clean phone reader that uses the same Vector + HD Raster engines, fully offlin
 - **Search** in both Vector and Raster PDFs: the match is brought into view at your current zoom (no automatic zoom) and marked with an animated highlight ring.
 - **☰ Menu** (on the Recent Files screen and inside the reader): Recent Files, Open New PDF, Check for Updates, Hindi / English language, About.
 - **In-app updates:** ☰ → Check for Updates downloads the new APK inside the app with a progress bar, checks it (SHA-256, size, package, version) and opens the Android installer. Android asks once to allow installs from this app (Android 17: choose "Always allow").
-- Pages stay centred while scrolling (also in PDFs that mix portrait and landscape pages); Back closes the PDF and returns to Recent Files.
+- **Ultra-high-res scanned plans (v1.1.23):** streaming tiled JPEG engine opens giant 600 DPI A0 scans (20,000+ px / 500+ MP) in low RAM on both Windows and Android, with crisp 1:1 HD zoom patches.
+- Pages stay centred while scrolling (also in PDFs that mix portrait and landscape pages); Back returns straight to the caller app (such as WhatsApp) when opened via *Open With*, or to Recent Files when opened from the launcher.
 - **Share app:** the share button (and ☰ → Share App) can also send the app itself as an APK file.
 - **Select and copy text:** press and hold on a word to select it, then drag the two handles to select exactly the letters, words or lines you want (also across lines); the selection stays while you zoom or scroll. Copy it, or select the whole page.
 - **Open links:** tap a web link in the PDF to open it after a confirmation.
@@ -53,9 +54,9 @@ A clean phone reader that uses the same Vector + HD Raster engines, fully offlin
 
 Grab the latest lightweight binaries from [**GitHub Releases**](https://github.com/Aurobindoji/FastPlanPDF/releases):
 
-- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.22.apk`
-- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.1.22.exe`
-- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.1.22.exe`
+- **Android APK (`~1.6 MiB`, Android 7.0+):** `FastPlanPDF-Android-1.1.23.apk`
+- **Windows Installer (`~1.5 MiB`):** `FastPlanPDF-Setup-1.1.23.exe`
+- **Windows Portable (`~3.1 MiB`):** `FastPlanPDF-Portable-1.1.23.exe`
 
 Already have the Android app? Open **☰ → Check for Updates** to get the newest APK (from v1.1.9 on, the update downloads and installs from inside the app).
 

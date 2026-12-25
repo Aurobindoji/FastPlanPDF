@@ -39,6 +39,22 @@ fn get_launch_files() -> Vec<String> {
 }
 
 #[tauri::command]
+fn read_local_pdf_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    let p = PathBuf::from(&path);
+    let is_pdf = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false);
+    let is_file = std::fs::metadata(&p).map(|m| m.is_file()).unwrap_or(false);
+    if !is_pdf || !is_file {
+        return Err("Not a PDF file".into());
+    }
+    let bytes = std::fs::read(&p).map_err(|e| format!("Failed to read PDF: {}", e))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 fn read_local_pdf(path: String) -> LocalPdfPayload {
     let p = PathBuf::from(&path);
     let name = p
@@ -271,6 +287,7 @@ pub fn run() {
             show_main_window,
             get_launch_files,
             read_local_pdf,
+            read_local_pdf_bytes,
             app_version,
             is_installed_build,
             open_releases_page,

@@ -57,6 +57,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private volatile boolean jsReady = false;
     private volatile boolean launchedWithPdf = false;
+    private volatile boolean openedFromExternal = false;
     private final AtomicInteger pdfSeq = new AtomicInteger(1);
     private final ConcurrentHashMap<String, Uri> pdfUris = new ConcurrentHashMap<>();
     private final List<PendingPdf> pendingQueue = new ArrayList<>();
@@ -199,7 +200,7 @@ public class MainActivity extends Activity {
 
         handleIncomingIntent(getIntent(), true);
         webView.clearCache(true);
-        webView.loadUrl(APP_ORIGIN + "/index.html?v=26");
+        webView.loadUrl(APP_ORIGIN + "/index.html?v=27");
     }
 
     @Override
@@ -220,6 +221,7 @@ public class MainActivity extends Activity {
         }
         if (uri != null) {
             if (isInitial) launchedWithPdf = true;
+            openedFromExternal = true;
             tryPersistPermission(uri, intent.getFlags());
             queuePdfUri(uri, true);
         }
@@ -238,6 +240,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_PICK_PDF || resultCode != RESULT_OK || data == null) return;
         int flags = data.getFlags();
+        openedFromExternal = false;
         ClipData clip = data.getClipData();
         if (clip != null && clip.getItemCount() > 0) {
             for (int i = 0; i < clip.getItemCount(); i++) {
@@ -430,18 +433,31 @@ public class MainActivity extends Activity {
         handleBack();
     }
 
-    // Back: the page closes sheets / drawer / search, then the open PDF (-> Recent Files).
-    // Only on the Recent Files screen does Back leave the app (to the background, like Android does).
+    // Back: closes sheets / drawer / search first. When opened from another app (e.g. WhatsApp),
+    // Back on the PDF closes the viewer and returns directly to that app; when opened from the
+    // launcher, Back returns to Recent Files and only leaves the app from there.
     private void handleBack() {
         if (webView == null) {
-            moveTaskToBack(true);
+            if (openedFromExternal) {
+                openedFromExternal = false;
+                finish();
+            } else {
+                moveTaskToBack(true);
+            }
             return;
         }
         webView.evaluateJavascript(
                 "(window.__fpHandleAndroidBack ? window.__fpHandleAndroidBack() : 'exit')",
                 res -> {
                     if (res == null || !res.contains("handled")) {
-                        runOnUiThread(() -> moveTaskToBack(true));
+                        runOnUiThread(() -> {
+                            if (openedFromExternal) {
+                                openedFromExternal = false;
+                                finish();
+                            } else {
+                                moveTaskToBack(true);
+                            }
+                        });
                     }
                 }
         );
@@ -617,6 +633,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean isOpenedFromExternal() {
+            return openedFromExternal;
+        }
+
+        @JavascriptInterface
         public void pickPdf() {
             runOnUiThread(() -> {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -641,6 +662,7 @@ public class MainActivity extends Activity {
         public void openRecentPdf(String uriStr) {
             if (uriStr == null || uriStr.trim().isEmpty()) return;
             if (!uriStr.startsWith("content://")) return;   // never open file:// or other schemes from the page
+            openedFromExternal = false;
             runOnUiThread(() -> {
                 String savedLocal = "";
                 String savedName = "";
@@ -714,7 +736,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception ex) {
-                return "1.1.22";
+                return "1.1.23";
             }
         }
 

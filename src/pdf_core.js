@@ -474,6 +474,37 @@
     }
   }
 
+  // --- Binary Byte-Pattern Helpers (avoids converting 40+ MB PDFs into giant JS strings!) ---
+  function matchBytesAt(bytes, pos, pat) {
+    if (pos < 0 || pos + pat.length > bytes.length) return false;
+    for (let i = 0; i < pat.length; i++) {
+      if (bytes[pos + i] !== pat[i]) return false;
+    }
+    return true;
+  }
+
+  function findBytes(bytes, pat, from) {
+    const first = pat[0];
+    const limit = bytes.length - pat.length;
+    let p = Math.max(0, from || 0);
+    while (p <= limit) {
+      p = bytes.indexOf(first, p);
+      if (p < 0 || p > limit) return -1;
+      let ok = true;
+      for (let i = 1; i < pat.length; i++) {
+        if (bytes[p + i] !== pat[i]) { ok = false; break; }
+      }
+      if (ok) return p;
+      p++;
+    }
+    return -1;
+  }
+
+  const PAT_OBJ = [111, 98, 106]; // 'obj'
+  const PAT_ENDOBJ = [101, 110, 100, 111, 98, 106]; // 'endobj'
+  const PAT_STREAM = [115, 116, 114, 101, 97, 109]; // 'stream'
+  const PAT_ENDSTREAM = [101, 110, 100, 115, 116, 114, 101, 97, 109]; // 'endstream'
+
   // --- PDF Document Loader (Classic Objects + PDF 1.5+ /ObjStm) ---
   async function loadPdfDocument(inputBytes) {
     const bytes = inputBytes instanceof Uint8Array
@@ -484,45 +515,94 @@
     const head = bytesToLatin1(bytes, 0, Math.min(1024, bytes.length));
     if (!head.includes('%PDF-')) throw new Error('Not a valid PDF file (missing %PDF- header).');
 
-    const latin1 = bytesToLatin1(bytes, 0, bytes.length);
-
-    // Quick encryption check in trailer/xref area
-    const tailStr = latin1.slice(Math.max(0, latin1.length - 65536));
+    // Quick encryption check in trailer/xref area (only read last 64 KB)
+    const tailStr = bytesToLatin1(bytes, Math.max(0, bytes.length - 65536), bytes.length);
     if (/\/Encrypt\s+(\d+\s+\d+\s+R|<<)/.test(tailStr)) {
       throw new Error('यह PDF पासवर्ड-सुरक्षित (Encrypted) है। कृपया पहले अनलॉक की हुई PDF चुनें। / This PDF is password-protected.');
     }
 
-    const objects = new Map(); // objId -> { val, streamStart, streamEnd, rawBytes }
-    const objRe = /(?:^|[\r\n\s])(\d+)\s+(\d+)\s+obj(?=[\s\r\n<\[/(])/g;
-    let m;
-    while ((m = objRe.exec(latin1)) !== null) {
-      const objId = parseInt(m[1], 10);
-      const bodyStart = m.index + m[0].length;
-      const reader = new PdfReader(latin1, bodyStart);
-      const val = reader.readValue();
-      reader.skipWS();
+    const objects = new Map(); // objId -> { id, val, streamStart, streamEnd }
+    const len = bytes.length;
+    let scanPos = 0;
+    while (scanPos < len) {
+      const objPos = findBytes(bytes, PAT_OBJ, scanPos);
+      if (objPos < 0) break;
+      scanPos = objPos + 3;
+
+      // Verify delimiter immediately after 'obj'
+      const after = objPos + 3 < len ? bytes[objPos + 3] : 32;
+      if (!(isWS(after) || after === 60 || after === 91 || after === 47 || after === 40)) continue;
+
+      // Parse '<objId> <gen> obj' backwards from objPos
+      let p = objPos - 1;
+      if (p < 0 || !isWS(bytes[p])) continue;
+      while (p >= 0 && isWS(bytes[p])) p--;
+      const genEnd = p + 1;
+      while (p >= 0 && bytes[p] >= 48 && bytes[p] <= 57) p--;
+      const genStart = p + 1;
+      if (genEnd <= genStart) continue;
+      if (p < 0 || !isWS(bytes[p])) continue;
+      while (p >= 0 && isWS(bytes[p])) p--;
+      const idEnd = p + 1;
+      while (p >= 0 && bytes[p] >= 48 && bytes[p] <= 57) p--;
+      const idStart = p + 1;
+      if (idEnd <= idStart) continue;
+      if (p >= 0 && !isWS(bytes[p])) continue;
+
+      let objId = 0;
+      for (let k = idStart; k < idEnd; k++) objId = objId * 10 + (bytes[k] - 48);
+
+      const bodyStart = objPos + 3;
+      // Decode only the object header/body slice (up to 'stream' or 'endobj'), never the binary stream!
+      let searchFrom = bodyStart;
+      let val = undefined;
+      let absPos = bodyStart;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const sPos = findBytes(bytes, PAT_STREAM, searchFrom);
+        const ePos = findBytes(bytes, PAT_ENDOBJ, searchFrom);
+        let sliceEnd = len;
+        if (sPos >= 0 && (ePos < 0 || sPos < ePos)) sliceEnd = Math.min(len, sPos + 16);
+        else if (ePos >= 0) sliceEnd = Math.min(len, ePos + 16);
+        else sliceEnd = Math.min(len, searchFrom + 65536);
+
+        const chunk = bytesToLatin1(bytes, bodyStart, sliceEnd);
+        const reader = new PdfReader(chunk, 0);
+        val = reader.readValue();
+        reader.skipWS();
+        absPos = bodyStart + reader.pos;
+        // If reader consumed right to the boundary without reaching stream/endobj, extend window
+        if (sliceEnd < len && reader.pos >= chunk.length - 1 && !matchBytesAt(bytes, absPos, PAT_STREAM) && !matchBytesAt(bytes, absPos, PAT_ENDOBJ)) {
+          searchFrom = sliceEnd;
+          continue;
+        }
+        break;
+      }
+
       let streamStart = -1;
       let streamEnd = -1;
-      if (latin1.startsWith('stream', reader.pos)) {
-        let ds = reader.pos + 6;
+      if (matchBytesAt(bytes, absPos, PAT_STREAM)) {
+        let ds = absPos + 6;
         if (bytes[ds] === 13 && bytes[ds + 1] === 10) ds += 2;
         else if (bytes[ds] === 10 || bytes[ds] === 13) ds += 1;
-        // Prefer declared integer /Length when valid, otherwise search 'endstream'
+        // Prefer declared integer /Length when valid, otherwise search 'endstream' directly in bytes
         let endPos = -1;
-        if (val && typeof val.Length === 'number' && val.Length >= 0 && ds + val.Length <= bytes.length) {
-          const check = latin1.slice(ds + val.Length, ds + val.Length + 24);
-          if (/^\s*endstream/.test(check)) endPos = ds + val.Length;
+        if (val && typeof val.Length === 'number' && val.Length >= 0 && ds + val.Length <= len) {
+          let chk = ds + val.Length;
+          while (chk < len && chk < ds + val.Length + 24 && isWS(bytes[chk])) chk++;
+          if (matchBytesAt(bytes, chk, PAT_ENDSTREAM)) endPos = ds + val.Length;
         }
         if (endPos < 0) {
-          endPos = latin1.indexOf('endstream', ds);
+          endPos = findBytes(bytes, PAT_ENDSTREAM, ds);
           if (endPos > ds && bytes[endPos - 1] === 10) endPos--;
           if (endPos > ds && bytes[endPos - 1] === 13) endPos--;
         }
         if (endPos >= ds) {
           streamStart = ds;
           streamEnd = endPos;
-          objRe.lastIndex = Math.max(objRe.lastIndex, endPos + 9);
+          scanPos = Math.max(scanPos, endPos + 9);
         }
+      } else {
+        scanPos = Math.max(scanPos, absPos);
       }
       objects.set(objId, { id: objId, val, streamStart, streamEnd });
     }

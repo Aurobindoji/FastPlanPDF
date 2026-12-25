@@ -1,6 +1,6 @@
 [package]
 name = "fastplanpdf"
-version = "1.1.22"
+version = "1.1.23"
 description = "FastPlanPDF — 60 FPS CAD-Speed Standalone Engineering PDF Viewer"
 authors = ["FastPlanPDF"]
 edition = "2021"

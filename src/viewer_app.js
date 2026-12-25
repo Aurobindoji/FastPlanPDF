@@ -669,19 +669,25 @@
     const e = { idx, pageW: 0, pageH: 0, vecPage: null, rasPage: null, cache: null, cacheScale: 0, theme: null, hidden: null };
     try {
       let vp = null;
-      if ((mode === 'vector' || perPage) && tab.vecDoc && VectorEngine) {
+      const hasGiantDoc = Boolean(tab.vecDoc && RasterEngine && RasterEngine.docHasGiantImage && RasterEngine.docHasGiantImage(tab.vecDoc));
+      if ((mode === 'vector' || perPage || hasGiantDoc) && tab.vecDoc && VectorEngine) {
         vp = await VectorEngine.buildVectorPage(tab.vecDoc, idx);
-        if (vp && vp.ok && (!perPage || isVectorPage(vp))) {
+        if (vp && vp.ok && (!perPage || isVectorPage(vp)) && (mode === 'vector' || perPage)) {
           e.vecPage = vp; e.pageW = vp.pageW; e.pageH = vp.pageH;
           e.hidden = new Set();
           (vp.layers || []).forEach((ly) => { if (!ly.visible) e.hidden.add(ly.name); });
         }
       }
       if (!e.vecPage && (mode === 'raster' || perPage) && RasterEngine) {
-        if (!tab.rasDoc) await ensureRasDoc(tab);
-        if (tab.rasDoc && idx < (tab.rasDoc.numPages || 0)) {
-          const rp = await RasterEngine.renderBasePage(tab.rasDoc, idx);
+        if (tab.vecDoc && vp && RasterEngine.canHandleGiantPage && RasterEngine.canHandleGiantPage(tab.vecDoc, vp)) {
+          const rp = await RasterEngine.renderGiantBasePage(tab.vecDoc, vp);
           if (rp) { e.rasPage = rp; e.pageW = rp.pageW; e.pageH = rp.pageH; }
+        } else {
+          if (!tab.rasDoc) await ensureRasDoc(tab);
+          if (tab.rasDoc && idx < (tab.rasDoc.numPages || 0)) {
+            const rp = await RasterEngine.renderBasePage(tab.rasDoc, idx);
+            if (rp) { e.rasPage = rp; e.pageW = rp.pageW; e.pageH = rp.pageH; }
+          }
         }
       }
     } catch (_) {}
@@ -1403,7 +1409,11 @@
         maxY: Math.max(rawCs[0].y, rawCs[1].y, rawCs[2].y, rawCs[3].y)
       };
       const patch = await RasterEngine.renderHdViewportPatch(t.rasPage, rect, viewW, viewH, t.view.zoom, dpr);
-      if (patch && activeTab() && activeTab().id === t.id) {
+      if (patch && activeTab() && activeTab().id === t.id && t.rasPage) {
+        if (t.rasPage.hdPatch && t.rasPage.hdPatch.canvas && t.rasPage.hdPatch.canvas !== patch.canvas) {
+          t.rasPage.hdPatch.canvas.width = 0;
+          t.rasPage.hdPatch.canvas.height = 0;
+        }
         t.rasPage.hdPatch = patch;
         scheduleRender();
       }
@@ -1493,7 +1503,8 @@
 
     let vecOk = false;
     const perPage = autoPerPage(tab);
-    const needVector = Boolean(autoPickMode || perPage || tab.mode === 'vector');
+    const hasGiantDoc = Boolean(tab.vecDoc && RasterEngine && RasterEngine.docHasGiantImage && RasterEngine.docHasGiantImage(tab.vecDoc));
+    const needVector = Boolean(autoPickMode || perPage || tab.mode === 'vector' || hasGiantDoc);
     if (needVector && tab.vecDoc && VectorEngine) {
       const vp = await VectorEngine.buildVectorPage(tab.vecDoc, pIdx);
       if (tab._loadSeq !== mySeq) return;
@@ -1513,18 +1524,24 @@
     }
 
     if (tab.mode === 'raster' && RasterEngine) {
-      if (!tab.rasDoc) {
-        await ensureRasDoc(tab);
-        if (tab._loadSeq !== mySeq) return;
-      }
-      if (tab.rasDoc) {
-        if (tab.rasDoc.numPages) tab.pageCount = Math.max(tab.pageCount, tab.rasDoc.numPages);
-        const rp = await RasterEngine.renderBasePage(tab.rasDoc, pIdx);
+      if (tab.vecDoc && tab.vecPage && RasterEngine.canHandleGiantPage && RasterEngine.canHandleGiantPage(tab.vecDoc, tab.vecPage)) {
+        const rp = await RasterEngine.renderGiantBasePage(tab.vecDoc, tab.vecPage);
         if (tab._loadSeq !== mySeq) return;
         tab.rasPage = rp;
-      } else if (tab.vecPage) {
-        tab.mode = 'vector';
-        rebuildVectorSheetCache(tab);
+      } else {
+        if (!tab.rasDoc) {
+          await ensureRasDoc(tab);
+          if (tab._loadSeq !== mySeq) return;
+        }
+        if (tab.rasDoc) {
+          if (tab.rasDoc.numPages) tab.pageCount = Math.max(tab.pageCount, tab.rasDoc.numPages);
+          const rp = await RasterEngine.renderBasePage(tab.rasDoc, pIdx);
+          if (tab._loadSeq !== mySeq) return;
+          tab.rasPage = rp;
+        } else if (tab.vecPage) {
+          tab.mode = 'vector';
+          rebuildVectorSheetCache(tab);
+        }
       }
     } else if (tab.mode === 'vector' && tab.vecPage) {
       rebuildVectorSheetCache(tab);
@@ -1582,14 +1599,25 @@
     }
     if (newMode === 'raster' && (!tab.rasPage || tab.rasPage.pageIndex !== pIdx) && RasterEngine) {
       setBusy(true, `HD Raster (पेज ${pIdx + 1}) रेंडर हो रहा है…`);
-      if (!tab.rasDoc) {
-        await ensureRasDoc(tab);
+      let vpForGiant = (tab.vecPage && tab.vecPage.pageIndex === pIdx) ? tab.vecPage : null;
+      if (!vpForGiant && tab.vecDoc && VectorEngine && RasterEngine.docHasGiantImage && RasterEngine.docHasGiantImage(tab.vecDoc)) {
+        vpForGiant = await VectorEngine.buildVectorPage(tab.vecDoc, pIdx);
         if (tab._loadSeq !== mySeq) return;
       }
-      if (tab.rasDoc) {
-        const rp = await RasterEngine.renderBasePage(tab.rasDoc, pIdx);
+      if (tab.vecDoc && vpForGiant && RasterEngine.canHandleGiantPage && RasterEngine.canHandleGiantPage(tab.vecDoc, vpForGiant)) {
+        const rp = await RasterEngine.renderGiantBasePage(tab.vecDoc, vpForGiant);
         if (tab._loadSeq !== mySeq) return;
         tab.rasPage = rp;
+      } else {
+        if (!tab.rasDoc) {
+          await ensureRasDoc(tab);
+          if (tab._loadSeq !== mySeq) return;
+        }
+        if (tab.rasDoc) {
+          const rp = await RasterEngine.renderBasePage(tab.rasDoc, pIdx);
+          if (tab._loadSeq !== mySeq) return;
+          tab.rasPage = rp;
+        }
       }
       setBusy(false);
     }
@@ -2807,7 +2835,16 @@
         const openPaths = async (paths) => {
           if (!Array.isArray(paths)) return;
           for (let i = 0; i < paths.length; i++) {
-            const resp = await invoke('read_local_pdf', { path: paths[i] });
+            const p = String(paths[i] || '');
+            const fname = p.split(/[\\/]/).pop() || 'document.pdf';
+            try {
+              const raw = await invoke('read_local_pdf_bytes', { path: p });
+              if (raw && (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw))) {
+                const u8 = raw instanceof Uint8Array ? raw : (raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+                if (u8.length > 0) { await openPdfBytes(fname, u8); continue; }
+              }
+            } catch (_) {}
+            const resp = await invoke('read_local_pdf', { path: p });
             if (resp && resp.ok && resp.base64Data) {
               await openPdfBytes(resp.name, base64ToUint8(resp.base64Data));
             }

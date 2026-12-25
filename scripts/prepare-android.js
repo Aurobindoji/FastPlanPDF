@@ -26,7 +26,7 @@ rmrf(wwwOut);
 fs.mkdirSync(wwwOut, { recursive: true });
 ensureCopy(path.join(root, 'mobile.html'), path.join(wwwOut, 'index.html'));
 ensureCopy(path.join(root, 'styles', 'mobile.css'), path.join(wwwOut, 'styles', 'mobile.css'));
-['pdf_core.js', 'pdf_vector.js', 'pdf_raster.js', 'mobile_app.js'].forEach((fn) => {
+['pdf_core.js', 'pdf_vector.js', 'pdf_giant_jpeg.js', 'pdf_raster.js', 'mobile_app.js'].forEach((fn) => {
   ensureCopy(path.join(root, 'src', fn), path.join(wwwOut, 'src', fn));
 });
 ['pdf.min.js', 'pdf.worker.min.js'].forEach((fn) => {

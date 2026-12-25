@@ -81,6 +81,7 @@
     const lines = [];
     const fills = [];
     const texts = [];
+    const images = [];
     let imageCount = 0;
     let hasCustomFont = false;
     const layerMap = new Map();
@@ -524,6 +525,36 @@
                 }
               } else if (xVal && xVal.Subtype === '/Image') {
                 imageCount++;
+                const iw = Number(doc.resolve(xVal.Width)) || 0;
+                const ih = Number(doc.resolve(xVal.Height)) || 0;
+                const rawFilter = doc.resolve(xVal.Filter);
+                const filterList = Array.isArray(rawFilter)
+                  ? rawFilter.map((f) => String(doc.resolve(f) || ''))
+                  : (rawFilter ? [String(rawFilter)] : []);
+                const decRaw = doc.resolve(xVal.Decode);
+                const pTLraw = applyMat(gs.ctm, 0, 1);
+                const pTRraw = applyMat(gs.ctm, 1, 1);
+                const pBLraw = applyMat(gs.ctm, 0, 0);
+                const pTL = toScreenPt(pTLraw.x, pTLraw.y);
+                const pTR = toScreenPt(pTRraw.x, pTRraw.y);
+                const pBL = toScreenPt(pBLraw.x, pBLraw.y);
+                images.push({
+                  objId: xEntry ? xEntry.id : (xRef && xRef.__ref ? xRef.id : -1),
+                  entry: xEntry || null,
+                  width: iw,
+                  height: ih,
+                  filters: filterList,
+                  bpc: Number(doc.resolve(xVal.BitsPerComponent)) || 8,
+                  decode: Array.isArray(decRaw) ? decRaw.map((v) => Number(doc.resolve(v))) : null,
+                  hasSMask: Boolean(xVal.SMask || xVal.Mask),
+                  // Affine transform mapping normalized image coords [0..1, 0..1] -> upright page coords
+                  a: pTR.x - pTL.x,
+                  b: pTR.y - pTL.y,
+                  c: pBL.x - pTL.x,
+                  d: pBL.y - pTL.y,
+                  e: pTL.x,
+                  f: pTL.y
+                });
               }
             }
             break;
@@ -692,6 +723,7 @@
       textGrid,
       metersPerPt,
       imageCount,
+      images,
       hasCustomFont,
       isRichVector,
       parseMs: Date.now() - t0

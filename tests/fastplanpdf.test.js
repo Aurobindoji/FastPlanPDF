@@ -168,6 +168,80 @@ function buildSyntheticPdf({ width = 1000, height = 800, rotate = 0, stream = ''
   assert.ok(cols.has('#ff0000'), `red fill via /DeviceCMYK cs + scn, got ${[...cols]}`);
   console.log('  [PASS] cs / sc / scn colours');
 
+  // 9. Binary PdfCore scanner: indirect /Length ref + strings containing "stream"/"endobj"
+  const trickyPdf = [
+    '%PDF-1.6',
+    '1 0 obj << /Type /Catalog /Pages 2 0 R /Title (demo stream endobj string) >> endobj',
+    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R >> endobj',
+    '4 0 obj << /Length 5 0 R >>\nstream\n0 w 0 0 0 RG 10 10 m 200 200 l S\nendstream\nendobj',
+    '5 0 obj 33 endobj',
+    'trailer << /Root 1 0 R >>',
+    '%%EOF'
+  ].join('\n');
+  const trickyInfo = await VectorEngine.inspectPdfBytes(new Uint8Array(Buffer.from(trickyPdf, 'latin1')));
+  assert.strictEqual(trickyInfo.ok, true, 'Tricky PDF with indirect /Length parsed cleanly');
+  assert.strictEqual(trickyInfo.pageCount, 1);
+  const trickyVp = await VectorEngine.buildVectorPage(trickyInfo.doc, 0);
+  assert.strictEqual(trickyVp.lines.length, 1, 'Indirect /Length content stream decoded');
+  console.log('  [PASS] Binary PdfCore scanner (indirect /Length + embedded keywords)');
+
+  // 10. Giant JPEG streaming engine: threshold check, header parse, base DC preview & tiled IDCT decode
+  const GiantJpeg = require('../src/pdf_giant_jpeg.js');
+  const RasterEngine = require('../src/pdf_raster.js');
+  assert.strictEqual(GiantJpeg.isGiantDimensions(20556, 27960), true, '20556x27960 detected as giant');
+  assert.strictEqual(GiantJpeg.isGiantDimensions(1600, 1200), false, '1600x1200 stays normal raster');
+
+  // Minimal valid 16x16 baseline grayscale JPEG (SOF0, 1 comp, all-1 quant, trivial 1-bit DC/AC Huffman)
+  // DC symbol 0 -> code '0' (diff=0 -> mid-gray 128), AC symbol 0x00 (EOB) -> code '0'
+  // 4 blocks (2x2 of 8x8) -> 8 bits of 0x00 = 1 byte of entropy data!
+  const tinyGrayJpeg = new Uint8Array([
+    0xFF, 0xD8, // SOI
+    0xFF, 0xDB, 0x00, 0x43, 0x00, // DQT id=0, 8-bit
+    ...new Array(64).fill(1),
+    0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, // SOF0 16x16 1-comp
+    0xFF, 0xC4, 0x00, 0x14, 0x00, // DHT DC id=0: 1 code of len 1 -> sym 0
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+    0xFF, 0xC4, 0x00, 0x14, 0x10, // DHT AC id=0: 1 code of len 1 -> sym 0 (EOB)
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+    0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, // SOS
+    0x00, // 8 zero bits = 4 blocks of (DC=0, EOB)
+    0xFF, 0xD9 // EOI
+  ]);
+  const parsedTiny = GiantJpeg.parseJpeg(tinyGrayJpeg);
+  assert.strictEqual(parsedTiny.ok, true, 'Baseline JPEG header parsed');
+  assert.strictEqual(parsedTiny.width, 16);
+  assert.strictEqual(parsedTiny.height, 16);
+  const basePrev = GiantJpeg.decodeBasePreview(parsedTiny, { maxDim: 2400 });
+  assert.strictEqual(basePrev.width, 2);
+  assert.strictEqual(basePrev.height, 2);
+  assert.strictEqual(basePrev.rgba[0], 128, 'DC-only midpoint decodes to 128');
+  assert.ok(Array.isArray(parsedTiny.checkpoints) && parsedTiny.checkpoints.length >= 1, 'Non-DRI row checkpoints recorded');
+  const reg1 = GiantJpeg.decodeRegion(parsedTiny, { sx: 4, sy: 4, sw: 8, sh: 8, targetW: 8, targetH: 8 });
+  assert.strictEqual(reg1.scaleDiv, 1, '1:1 IDCT selected for zoomed region');
+  assert.strictEqual(reg1.width, 8);
+  assert.strictEqual(reg1.height, 8);
+  assert.strictEqual(reg1.rgba[0], 128, '1:1 IDCT pixel matches exact midpoint 128');
+
+  // Verify RasterEngine.docHasGiantImage & canHandleGiantPage on a PDF declaring a 20556x27960 DCTDecode XObject
+  const giantPdfParts = [
+    Buffer.from('%PDF-1.6\n', 'latin1'),
+    Buffer.from(`1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n`, 'latin1'),
+    Buffer.from(`2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n`, 'latin1'),
+    Buffer.from(`3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 2466.72 3355.2] /Resources << /XObject << /I6 5 0 R >> >> /Contents 4 0 R >> endobj\n`, 'latin1'),
+    Buffer.from(`4 0 obj << /Length 48 >>\nstream\nq 2466.72 0 0 3355.2 0 0 cm /I6 Do Q\nendstream\nendobj\n`, 'latin1'),
+    Buffer.from(`5 0 obj << /Type /XObject /Subtype /Image /Width 20556 /Height 27960 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode /Length ${tinyGrayJpeg.length} >>\nstream\n`, 'latin1'),
+    Buffer.from(tinyGrayJpeg),
+    Buffer.from('\nendstream\nendobj\ntrailer << /Root 1 0 R >>\n%%EOF\n', 'latin1')
+  ];
+  const giantPdfBytes = new Uint8Array(Buffer.concat(giantPdfParts));
+  const giantInfo = await VectorEngine.inspectPdfBytes(giantPdfBytes);
+  assert.strictEqual(RasterEngine.docHasGiantImage(giantInfo.doc), true, 'docHasGiantImage detects giant image XObject');
+  const giantVp = await VectorEngine.buildVectorPage(giantInfo.doc, 0);
+  assert.strictEqual(giantVp.images.length, 1, 'VectorEngine captures image placement metadata');
+  assert.strictEqual(RasterEngine.canHandleGiantPage(giantInfo.doc, giantVp), true, 'canHandleGiantPage routes giant DCTDecode page to GiantJpegEngine');
+  console.log('  [PASS] Giant JPEG Streaming Engine & Raster Routing');
+
   // 5. Verify offline pdf.js vendor files when staged
   const vDir = path.join(__dirname, '..', 'src', 'vendor');
   if (fs.existsSync(vDir)) {

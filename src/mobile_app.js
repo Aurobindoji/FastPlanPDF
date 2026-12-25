@@ -869,7 +869,8 @@
     try {
       let vec = null;
       const auto = !d.modeDecided;
-      if ((auto || d.mode === 'vector') && d.vecDoc && VectorEngine) {
+      const hasGiantDoc = Boolean(d.vecDoc && RasterEngine && RasterEngine.docHasGiantImage && RasterEngine.docHasGiantImage(d.vecDoc));
+      if ((auto || d.mode === 'vector' || hasGiantDoc) && d.vecDoc && VectorEngine) {
         const vp = await VectorEngine.buildVectorPage(d.vecDoc, i);
         if (docState !== d) return;
         if (vp && vp.ok) vec = vp;
@@ -885,6 +886,12 @@
         p.vec = vec;
         setPageSize(d, i, vec.pageW, vec.pageH);
         rebuildVectorCache(p);
+      } else if (d.vecDoc && vec && RasterEngine && RasterEngine.canHandleGiantPage && RasterEngine.canHandleGiantPage(d.vecDoc, vec)) {
+        const rp = await RasterEngine.renderGiantBasePage(d.vecDoc, vec);
+        if (docState !== d) return;
+        p.ras = rp;
+        if (vec) p.vecTexts = vec.texts;
+        setPageSize(d, i, rp.pageW, rp.pageH);
       } else {
         if (!d.rasDoc && RasterEngine) {
           let opened = null;
@@ -1452,6 +1459,9 @@
       fitPage(0);
       syncUi();
       setBusy(false);
+      if (next.pages[0] && next.pages[0].failed) {
+        showToast(tr('openErr') + 'Page render failed');
+      }
     } catch (err) {
       setBusy(false);
       syncUi();
@@ -1593,7 +1603,7 @@
       if ($('mAboutTrust')) $('mAboutTrust').textContent = tr('aboutTrust');
       if ($('mOtherAppsHdr')) $('mOtherAppsHdr').textContent = tr('otherAppsHdr');
       const vStr = (root.FastPlanAndroid && typeof root.FastPlanAndroid.getAppVersion === 'function')
-        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.22';
+        ? ('v' + root.FastPlanAndroid.getAppVersion()) : 'v1.1.23';
       if ($('mAboutVer')) $('mAboutVer').textContent = vStr;
       const list = $('mOtherAppsList');
       if (list) {
@@ -1683,7 +1693,7 @@
           showToast(`${tr('updateErr')}${(res && res.error) || ''}`);
           return;
         }
-        const curVer = String(res.currentVersion || '1.1.22').replace(/^v/i, '');
+        const curVer = String(res.currentVersion || '1.1.23').replace(/^v/i, '');
         const latestTag = String(res.tag || ('v' + curVer));
         const hasNewer = compareSemver(latestTag, curVer) > 0;
         pendingUpdateUrl = res.downloadUrl || res.releaseUrl || 'https://github.com/Aurobindoji/FastPlanPDF/releases';
@@ -1714,7 +1724,7 @@
           .then((r) => r.json())
           .then((rel) => {
             const apk = (rel.assets || []).find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
-            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.22', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
+            root.__fpOnUpdateResult({ ok: true, currentVersion: '1.1.23', tag: rel.tag_name, downloadUrl: (apk && apk.browser_download_url) || rel.html_url, updatedAt: apk && apk.updated_at });
           })
           .catch((e) => root.__fpOnUpdateResult({ ok: false, error: e.message }));
       }
@@ -2033,6 +2043,9 @@
   };
 
   root.__fpOpenAndroidPdf = async function (pdfId, fileName) {
+    if (root.FastPlanAndroid && typeof root.FastPlanAndroid.isOpenedFromExternal === 'function' && root.FastPlanAndroid.isOpenedFromExternal()) {
+      closedToHome = false;
+    }
     const p = (async () => {
       try {
         if (splashDone) showOpeningCanvas(fileName || 'Document.pdf');
@@ -2062,7 +2075,26 @@
     if (!$('mJumpSheet').classList.contains('hidden')) { $('mJumpSheet').classList.add('hidden'); return 'handled'; }
     if (drawerOpen) { setDrawerOpen(false); return 'handled'; }
     if (searchOpen) { setSearchOpen(false); return 'handled'; }
-    if (docState) { closeDocumentToHome(); return 'handled'; }
+    if (docState) {
+      const fromExternal = Boolean(
+        root.FastPlanAndroid && (
+          (typeof root.FastPlanAndroid.isOpenedFromExternal === 'function' && root.FastPlanAndroid.isOpenedFromExternal()) ||
+          (typeof root.FastPlanAndroid.isOpenedFromExternal !== 'function' && typeof root.FastPlanAndroid.wasLaunchedWithPdf === 'function' && root.FastPlanAndroid.wasLaunchedWithPdf() && !closedToHome)
+        )
+      );
+      if (fromExternal) {
+        clearSelection();
+        $('mLinkSheet').classList.add('hidden');
+        if (flingId) { cancelAnimationFrame(flingId); flingId = 0; }
+        if (zoomAnimId) { cancelAnimationFrame(zoomAnimId); zoomAnimId = 0; }
+        gestureZooming = false; flingSpeed = 0;
+        releaseDoc(docState);
+        docState = null;
+        return 'exit';
+      }
+      closeDocumentToHome();
+      return 'handled';
+    }
     return 'exit';
   };
 
