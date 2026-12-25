@@ -1,0 +1,255 @@
+name: Build & Publish FastPlanPDF Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (blank = v<package.json version>, e.g. v1.1.23)'
+        required: false
+        default: ''
+      draft_only:
+        description: 'Save release as Draft instead of publishing live'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        shell: bash
+        run: |
+          PKG_VER=$(node -p "require('./package.json').version")
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER="${TAG#v}"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+            [[ "$TAG" == v* ]] || TAG="v$TAG"
+            VER="${TAG#v}"
+          else
+            VER="$PKG_VER"
+            TAG="v$PKG_VER"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version=$VER tag=$TAG"
+
+  build-windows:
+    name: Build Windows (Setup + Portable)
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies & run JS tests
+        run: |
+          npm ci
+          npm test
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri Windows binaries
+        run: npm run build:tauri
+
+      - name: Collect release binaries
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          $portable = "src-tauri/target/release/fastplanpdf.exe"
+          if (-not (Test-Path $portable)) { throw "Portable EXE not found: $portable" }
+          Copy-Item $portable "dist-win/FastPlanPDF-Portable-$env:VERSION.exe"
+
+          $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "NSIS Setup EXE not found" }
+          Copy-Item $setup.FullName "dist-win/FastPlanPDF-Setup-$env:VERSION.exe"
+          Get-ChildItem dist-win | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist-win/*
+
+  build-android:
+    name: Build Android APK
+    needs: meta
+    runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 36 & Build Tools 36.0.0
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+
+      - name: Install dependencies, test & stage Android web assets
+        run: |
+          npm ci
+          npm test
+          npm run prepare:android
+
+      - name: Prepare signing configuration (if secrets present)
+        id: prep_sign
+        env:
+          OLD_KS_B64: ${{ secrets.ANDROID_OLD_KEYSTORE_BASE64 }}
+          OLD_STORE_PASS: ${{ secrets.ANDROID_OLD_STORE_PASS }}
+          OLD_KEY_ALIAS: ${{ secrets.ANDROID_OLD_KEY_ALIAS }}
+          OLD_KEY_PASS: ${{ secrets.ANDROID_OLD_KEY_PASS }}
+          NEW_KS_B64: ${{ secrets.ANDROID_NEW_KEYSTORE_BASE64 }}
+          NEW_STORE_PASS: ${{ secrets.ANDROID_NEW_STORE_PASS }}
+          NEW_KEY_ALIAS: ${{ secrets.ANDROID_NEW_KEY_ALIAS }}
+          NEW_KEY_PASS: ${{ secrets.ANDROID_NEW_KEY_PASS }}
+          LINEAGE_B64: ${{ secrets.ANDROID_LINEAGE_BASE64 }}
+        run: |
+          if [[ -n "$OLD_KS_B64" && -n "$OLD_STORE_PASS" && -n "$OLD_KEY_ALIAS" && -n "$OLD_KEY_PASS" ]]; then
+            echo "$OLD_KS_B64" | base64 --decode > android/old-release.jks
+            {
+              echo "storeFile=old-release.jks"
+              echo "storePassword=$OLD_STORE_PASS"
+              echo "keyAlias=$OLD_KEY_ALIAS"
+              echo "keyPassword=$OLD_KEY_PASS"
+            } > android/keystore.properties
+
+            if [[ -n "$NEW_KS_B64" && -n "$NEW_STORE_PASS" && -n "$NEW_KEY_ALIAS" && -n "$NEW_KEY_PASS" && -n "$LINEAGE_B64" ]]; then
+              echo "$NEW_KS_B64" | base64 --decode > android/new-release.jks
+              echo "$LINEAGE_B64" | base64 --decode > android/fastplanpdf.lineage
+              {
+                echo "newStoreFile=new-release.jks"
+                echo "newStorePassword=$NEW_STORE_PASS"
+                echo "newKeyAlias=$NEW_KEY_ALIAS"
+                echo "newKeyPassword=$NEW_KEY_PASS"
+                echo "lineageFile=fastplanpdf.lineage"
+              } >> android/keystore.properties
+              echo "mode=rotate" >> "$GITHUB_OUTPUT"
+            else
+              echo "mode=single" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "mode=none" >> "$GITHUB_OUTPUT"
+            echo "::warning::Android signing secrets not configured. Building debug-signed preview APK only (release will remain Draft)."
+          fi
+
+      - name: Build Android Release APK
+        run: gradle -p android assembleRelease --no-daemon
+
+      - name: Sign & collect Android APK
+        id: sign
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          SIGN_MODE: ${{ steps.prep_sign.outputs.mode }}
+        run: |
+          mkdir -p dist-android
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [[ "$SIGN_MODE" == "rotate" ]]; then
+            node scripts/sign-android-release.js "dist-android/FastPlanPDF-Android-${VERSION}.apk" "$RAW_APK"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$SIGN_MODE" == "single" ]]; then
+            cp "$RAW_APK" "dist-android/FastPlanPDF-Android-${VERSION}.apk"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            cp "$RAW_APK" "dist-android/FastPlanPDF-Android-${VERSION}-debug.apk"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          rm -f android/old-release.jks android/new-release.jks android/fastplanpdf.lineage android/keystore.properties
+          ls -lh dist-android/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist-android/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [meta, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          ANDROID_SIGNED: ${{ needs.build-android.outputs.signed }}
+          DRAFT_INPUT: ${{ inputs.draft_only }}
+        run: |
+          ls -lh release-assets/
+          IS_DRAFT="false"
+          if [[ "$DRAFT_INPUT" == "true" || "$ANDROID_SIGNED" != "true" ]]; then
+            IS_DRAFT="true"
+          fi
+
+          # Do not attach a debug-signed APK to a GitHub Release (prevents breaking in-app updates)
+          FILES=(
+            "release-assets/FastPlanPDF-Setup-${VERSION}.exe"
+            "release-assets/FastPlanPDF-Portable-${VERSION}.exe"
+          )
+          if [[ "$ANDROID_SIGNED" == "true" && -f "release-assets/FastPlanPDF-Android-${VERSION}.apk" ]]; then
+            FILES+=("release-assets/FastPlanPDF-Android-${VERSION}.apk")
+          fi
+
+          NOTES="FastPlanPDF ${TAG} (Android + Windows)
+
+          - Streaming tiled Giant-JPEG engine for oversized 600 DPI scanned plans (20,000+ px / 500+ MP) in low RAM on both Windows and Android.
+          - Zero-copy binary PDF scanner and binary Tauri IPC for fast loading of large PDFs.
+          - Android Back button returns directly to the caller app (e.g. WhatsApp) when opened via Open With, and to Recent Files when opened from the launcher."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+            if [[ "$IS_DRAFT" == "false" ]]; then
+              gh release edit "$TAG" --draft=false --title "FastPlanPDF ${TAG} (Android + Windows)" --notes "$NOTES"
+            fi
+          else
+            DRAFT_FLAG=""
+            if [[ "$IS_DRAFT" == "true" ]]; then
+              DRAFT_FLAG="--draft"
+            fi
+            gh release create "$TAG" "${FILES[@]}" \
+              $DRAFT_FLAG \
+              --title "FastPlanPDF ${TAG} (Android + Windows)" \
+              --notes "$NOTES"
+          fi
